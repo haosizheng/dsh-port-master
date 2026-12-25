@@ -269,6 +269,70 @@ test('isSensitiveArgv and redactArgv handle bearer and authorization header valu
   );
 });
 
+test('isSensitiveArgv and redactArgv handle credentials embedded in values and assignments', () => {
+  const cases = [
+    ['--url=https://user:pass@host', '--url=***'],
+    ['--header=Authorization: Bearer abc123', '--header=***'],
+    ['DATABASE_URL=postgres://user:pass@host/db', 'DATABASE_URL=***'],
+    ['Bearer abc123', '***'],
+    ['DATABASE_URL=postgres://user:pass@host/db?token=abc', 'DATABASE_URL=***'],
+    ['--url=https://api.example.test/x?api_key=abc123', '--url=***'],
+  ];
+
+  for (const [token, masked] of cases) {
+    assert.equal(
+      isSensitiveArgv(['node', 'server.js', token]),
+      true,
+      `expected sensitive: ${token}`,
+    );
+    assert.deepEqual(
+      redactArgv(['node', 'server.js', token]),
+      ['node', 'server.js', masked],
+      `expected masked output for: ${token}`,
+    );
+  }
+
+  // URLs and assignments without credential material are not flagged.
+  for (const token of [
+    '--url=https://example.test/docs',
+    '--url=https://example.test/docs?mode=dev',
+    'DATABASE_URL=postgres://example.test/shop',
+  ]) {
+    assert.equal(isSensitiveArgv(['node', 'server.js', token]), false, token);
+    assert.deepEqual(redactArgv(['node', 'server.js', token]), [
+      'node',
+      'server.js',
+      token,
+    ]);
+  }
+});
+
+test('redactArgv masks a plain value after a header token with an empty value slot', () => {
+  assert.deepEqual(redactArgv(['curl', '-H', 'Authorization:', 'abc123']), [
+    'curl',
+    '-H',
+    'Authorization:',
+    '***',
+  ]);
+  assert.deepEqual(redactArgv(['curl', '-H', 'Cookie:', 'session=abc123']), [
+    'curl',
+    '-H',
+    'Cookie:',
+    '***',
+  ]);
+  // A following Bearer word keeps the existing bearer-chain handling.
+  assert.deepEqual(
+    redactArgv(['curl', '-H', 'Authorization:', 'Bearer', 'abc123']),
+    ['curl', '-H', 'Authorization:', 'Bearer', '***'],
+  );
+});
+
+test('redactArgv mirrors detection when a flag token carries a sensitive query', () => {
+  const argv = ['probe', '--endpoint?token=abc=1'];
+  assert.equal(isSensitiveArgv(argv), true);
+  assert.deepEqual(redactArgv(argv), ['probe', '***']);
+});
+
 test('redactArgv leaves ordinary argv untouched and returns a new array', () => {
   const argv = ['vite', '--host', '127.0.0.1', '--port', '3000'];
   const result = redactArgv(argv);
@@ -387,6 +451,22 @@ test('recipeFromLaunch refuses sensitive argv', () => {
   assert.deepEqual(tokenLike, { ok: false, reason: 'sensitive-argv' });
 });
 
+test('recipeFromLaunch refuses secret-bearing flag values and env assignments', () => {
+  for (const argv of [
+    ['vite', '--url=https://user:pass@host'],
+    ['vite', '--header=Authorization: Bearer abc123'],
+    ['vite', 'DATABASE_URL=postgres://user:pass@host/db'],
+    ['vite', 'Bearer abc123'],
+    ['vite', 'DATABASE_URL=postgres://user:pass@host/db?token=abc'],
+  ]) {
+    assert.deepEqual(
+      recipeFromLaunch(launch({ argv })),
+      { ok: false, reason: 'sensitive-argv' },
+      argv[1],
+    );
+  }
+});
+
 test('recipeFromLaunch rejects unusable inputs with coded reasons', () => {
   assert.deepEqual(recipeFromLaunch(launch({ cwd: '' })), {
     ok: false,
@@ -430,8 +510,8 @@ test('recipeFromLaunch preserves legitimate empty-string arguments after argv[0]
 
 // --- inferRecipeFromService: success shapes --------------------------------
 
-test('inferRecipeFromService reconstructs npm run dev with ps trailing whitespace', () => {
-  const result = infer('npm run dev   ');
+test('inferRecipeFromService reconstructs a plain npm run dev launch', () => {
+  const result = infer('npm run dev');
   assert.equal(result.ok, true);
 
   const recipe = result.recipe;
@@ -449,6 +529,44 @@ test('inferRecipeFromService reconstructs npm run dev with ps trailing whitespac
     launch({ source: 'external', argv: ['npm', 'run', 'dev'] }),
   ).recipe.id;
   assert.equal(recipe.id, expectedId);
+});
+
+test('inferRecipeFromService refuses ambiguous ps whitespace instead of trimming or collapsing it', () => {
+  for (const command of [
+    'npm run dev   ',
+    ' npm run dev',
+    'npm  run dev',
+    'vite --host  --port 5173',
+    'next  dev',
+    'node  server.js',
+    'python -m http.server  8000',
+  ]) {
+    assert.deepEqual(
+      infer(command),
+      { ok: false, reason: 'ambiguous-command' },
+      JSON.stringify(command),
+    );
+  }
+
+  // Exact single-space forms are still reconstructible. In particular the
+  // no-value --host form is only valid when there is exactly one space before
+  // the next flag.
+  assert.equal(infer('npm run dev').ok, true);
+  assert.equal(infer('vite --host --port 5173').ok, true);
+});
+
+test('inferRecipeFromService treats embedded credentials as sensitive-argv', () => {
+  for (const command of [
+    'vite --url=https://user:pass@host',
+    'vite DATABASE_URL=postgres://user:pass@host/db',
+    'vite --url=https://api.example.test/x?api_key=abc123',
+  ]) {
+    assert.deepEqual(
+      infer(command, { framework: 'vite' }),
+      { ok: false, reason: 'sensitive-argv' },
+      command,
+    );
+  }
 });
 
 test('inferRecipeFromService reconstructs package-manager script shorthand and run forms', () => {

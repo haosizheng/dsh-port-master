@@ -6,6 +6,7 @@ import * as fsPromises from 'node:fs/promises';
 import path from 'node:path';
 
 import { createRecipeStore, RecipeStoreError } from '../src/recipe-store.js';
+import { recipeFromLaunch } from '../src/recipes.js';
 
 function makeRecipe(id = 'recipe-1', lastUsedAt = 1000, overrides = {}) {
   return {
@@ -353,5 +354,127 @@ test('load reports an unreadable path with a coded error', async (t) => {
   await mkdir(filePath, { recursive: true });
 
   await assert.rejects(store.load(), isStoreError('recipe-store-unreadable'));
+  assert.deepEqual(store.list(), []);
+});
+
+test('upsert refuses sensitive argv even when recipeFromLaunch is bypassed', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+
+  for (const argv of [
+    ['vite', '--url=https://user:pass@host'],
+    ['vite', '--header=Authorization: Bearer abc123'],
+    ['vite', 'DATABASE_URL=postgres://user:pass@host/db'],
+    ['vite', 'Bearer abc123'],
+    ['vite', 'DATABASE_URL=postgres://user:pass@host/db?token=abc'],
+  ]) {
+    await assert.rejects(
+      store.upsert(makeRecipe('secret', 1000, { argv })),
+      isStoreError('recipe-store-sensitive-argv'),
+      argv[1],
+    );
+  }
+
+  await assert.rejects(stat(filePath), (error) => error.code === 'ENOENT');
+  assert.deepEqual(store.list(), []);
+});
+
+test('a store file whose recipe argv carries a secret is corrupt and left unchanged', async (t) => {
+  const { filePath, store } = await setup(t);
+  const original = JSON.stringify({
+    version: 1,
+    recipes: [
+      makeRecipe('secret', 1000, {
+        argv: ['vite', '--url=https://user:pass@host'],
+      }),
+    ],
+  });
+  await writeRecipeFile(filePath, original);
+
+  await assert.rejects(store.load(), isStoreError('recipe-store-corrupt'));
+  assert.equal(await readFile(filePath, 'utf8'), original);
+  await assert.rejects(
+    store.upsert(makeRecipe('clean', 1000)),
+    isStoreError('recipe-store-corrupt'),
+  );
+  assert.equal(await readFile(filePath, 'utf8'), original);
+  assert.deepEqual(store.list(), []);
+});
+
+test('an oversized recipe is rejected before writing and the store remains usable', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  await store.upsert(makeRecipe('kept', 500));
+
+  const hugeArgv = [
+    'node',
+    'server.js',
+    ...Array.from({ length: 300 }, () => 'x'.repeat(16 * 1024)),
+  ];
+  const launched = recipeFromLaunch({
+    cwd: '/Users/alice/projects/huge',
+    projectName: 'huge',
+    argv: hugeArgv,
+    port: 5174,
+    framework: null,
+    source: 'managed',
+    now: 1000,
+  });
+  assert.equal(launched.ok, true);
+
+  await assert.rejects(
+    store.upsert(launched.recipe),
+    isStoreError('recipe-store-too-large'),
+  );
+
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['kept']);
+  const disk = JSON.parse(await readFile(filePath, 'utf8'));
+  assert.deepEqual(disk.recipes.map((recipe) => recipe.id), ['kept']);
+  assert.deepEqual(await readdir(path.dirname(filePath)), ['recipes.json']);
+
+  // The store was not poisoned: a later normal mutation still works.
+  await store.upsert(makeRecipe('after', 2000));
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['after', 'kept']);
+  assert.deepEqual(await readdir(path.dirname(filePath)), ['recipes.json']);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual(
+    (await reopened.load()).map((recipe) => recipe.id),
+    ['after', 'kept'],
+  );
+});
+
+test('the write size guard counts UTF-8 bytes, not string length', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+
+  const huge = makeRecipe('multibyte', 1000, {
+    argv: ['node', 'server.js', '界'.repeat(1_500_000)],
+  });
+  assert.ok(huge.argv[2].length < 4 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(huge), 'utf8') > 4 * 1024 * 1024);
+
+  await assert.rejects(store.upsert(huge), isStoreError('recipe-store-too-large'));
+  assert.deepEqual(store.list(), []);
+  await assert.rejects(stat(filePath), (error) => error.code === 'ENOENT');
+});
+
+test('load checks file size before reading and treats an oversized file as corrupt', async (t) => {
+  const { filePath } = await setup(t);
+  await writeRecipeFile(filePath, 'x'.repeat(4 * 1024 * 1024 + 1));
+
+  let readCalls = 0;
+  const io = {
+    ...fsPromises,
+    readFile: async (...args) => {
+      readCalls += 1;
+      return fsPromises.readFile(...args);
+    },
+  };
+  const store = createRecipeStore({ filePath, io });
+
+  await assert.rejects(store.load(), isStoreError('recipe-store-corrupt'));
+  assert.equal(readCalls, 0, 'an oversized file must be rejected before readFile');
+  assert.equal((await readFile(filePath, 'utf8')).length, 4 * 1024 * 1024 + 1);
   assert.deepEqual(store.list(), []);
 });

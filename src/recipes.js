@@ -159,6 +159,34 @@ function redactUrlToken(token) {
   return output;
 }
 
+const HEADER_VALUE_RE = /(?:^|[\s,;])(?:authorization|cookie|set-cookie)\s*:/i;
+const BEARER_VALUE_RE = /(?:^|\s)bearer\s+\S/i;
+const MAX_VALUE_INSPECTION_DEPTH = 8;
+
+// Inspect a token or value slot for credential material. Values can be
+// assignments themselves (`DATABASE_URL=...`) or flag values
+// (`--url=...`, `--header=...`), so descend through the part after '=' a
+// bounded number of times instead of only checking a token's prefix.
+function textLooksSensitive(text, depth = 0) {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  if (depth > MAX_VALUE_INSPECTION_DEPTH) return false;
+
+  if (HEADER_VALUE_RE.test(text)) return true;
+  if (BEARER_VALUE_RE.test(text)) return true;
+  if (queryLooksSensitive(text)) return true;
+  if (URL_SCHEME_RE.test(text) && urlLooksSensitive(text)) return true;
+
+  const equals = text.indexOf('=');
+  if (equals > 0 && equals < text.length - 1) {
+    const name = text.slice(0, equals);
+    const value = text.slice(equals + 1);
+    if (isSensitiveName(name)) return true;
+    if (textLooksSensitive(value, depth + 1)) return true;
+  }
+
+  return looksLikeTokenValue(text);
+}
+
 /**
  * Whether argv looks like it carries a credential. This only disables saving
  * and restart; it never gates stopping a service.
@@ -171,7 +199,6 @@ export function isSensitiveArgv(argv) {
     const token = argv[index];
     if (typeof token !== 'string' || token.length === 0) continue;
 
-    if (/^(?:authorization|cookie|set-cookie)\s*:/i.test(token)) return true;
     if (/^bearer$/i.test(token) && index + 1 < argv.length) return true;
 
     const flag = parseFlagToken(token);
@@ -185,15 +212,9 @@ export function isSensitiveArgv(argv) {
       }
     }
 
-    const equals = token.indexOf('=');
-    if (equals > 0 && equals < token.length - 1) {
-      const name = token.slice(0, equals);
-      const value = token.slice(equals + 1);
-      if (isSensitiveName(name) || looksLikeTokenValue(value)) return true;
-    }
-
-    if (URL_SCHEME_RE.test(token) && urlLooksSensitive(token)) return true;
-    if (looksLikeTokenValue(token)) return true;
+    // Covers header/Bearer syntax, credential URLs, sensitive query names,
+    // env-style assignments and secrets embedded in flag values.
+    if (textLooksSensitive(token)) return true;
   }
   return false;
 }
@@ -229,6 +250,14 @@ export function redactArgv(argv) {
           output[index + 1] = REDACTED;
           index += 1;
         }
+      } else if (
+        index + 1 < output.length &&
+        !/^bearer$/i.test(output[index + 1])
+      ) {
+        // `Authorization:` with the credential in the next argv token. The
+        // Bearer-word chain is left to the bearer branch below.
+        output[index + 1] = REDACTED;
+        index += 1;
       }
       continue;
     }
@@ -244,17 +273,20 @@ export function redactArgv(argv) {
         }
         continue;
       }
-      if (flag.hasInline && flag.value && looksLikeTokenValue(flag.value)) {
+      if (flag.hasInline && flag.value && textLooksSensitive(flag.value)) {
         output[index] = `${flag.rawName}=${REDACTED}`;
+        continue;
       }
-      continue;
+      // Not masked by flag name or inline value alone: fall through so the
+      // shared assignment/URL/query checks can still detect credential
+      // material embedded in the whole token.
     }
 
     const equals = token.indexOf('=');
     if (equals > 0) {
       const name = token.slice(0, equals);
       const value = token.slice(equals + 1);
-      if (value.length > 0 && (isSensitiveName(name) || looksLikeTokenValue(value))) {
+      if (value.length > 0 && (isSensitiveName(name) || textLooksSensitive(value))) {
         output[index] = `${name}=${REDACTED}`;
         continue;
       }
@@ -264,7 +296,7 @@ export function redactArgv(argv) {
       output[index] = redactUrlToken(token);
       continue;
     }
-    if (looksLikeTokenValue(token)) {
+    if (textLooksSensitive(token)) {
       output[index] = REDACTED;
     }
   }
@@ -644,7 +676,7 @@ export function inferRecipeFromService(service, rootProcess, options = {}) {
   }
 
   const raw = rootProcess.command;
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
+  if (typeof raw !== 'string' || raw.length === 0) {
     return { ok: false, reason: 'ambiguous-command' };
   }
   if (raw.length > MAX_INFERRED_COMMAND_LENGTH) {
@@ -652,7 +684,18 @@ export function inferRecipeFromService(service, rootProcess, options = {}) {
   }
   if (COMMAND_CONTROL_RE.test(raw)) return { ok: false, reason: 'ambiguous-command' };
 
-  const tokens = raw.trim().split(/\s+/);
+  // ps joins argv with spaces and loses quoting. Leading, trailing or repeated
+  // spaces are the only remaining signal for empty argv elements; trimming or
+  // collapsing them would silently change the command (for example
+  // `vite --host  --port 5173` has an empty host value, whereas the single
+  // space form `vite --host --port 5173` is the no-value --host form).
+  if (raw !== raw.trim() || /\s{2,}/.test(raw)) {
+    return { ok: false, reason: 'ambiguous-command' };
+  }
+
+  // Split only at the exact single spaces validated above; never trim or
+  // collapse the reconstructed command.
+  const tokens = raw.split(' ');
   if (isSensitiveArgv(tokens)) return { ok: false, reason: 'sensitive-argv' };
 
   // Quotes and shell metacharacters mean ps already lost information (or the

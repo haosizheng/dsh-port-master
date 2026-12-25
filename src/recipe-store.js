@@ -14,8 +14,10 @@
 // No DSH profile files are touched: only `filePath` is written.
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+
+import { isSensitiveArgv } from './recipes.js';
 
 const STORE_VERSION = 1;
 const DEFAULT_MAX_ENTRIES = 8;
@@ -29,6 +31,10 @@ const MAX_STORED_FILE_BYTES = 4 * 1024 * 1024;
  * - `recipe-store-write-failed`: the atomic write failed; no temp file remains
  *   and the previous store contents are still in place.
  * - `recipe-store-invalid`: caller supplied a recipe that is not valid.
+ * - `recipe-store-sensitive-argv`: an upsert was handed argv that looks like it
+ *   carries a secret; nothing was written.
+ * - `recipe-store-too-large`: the serialized store would exceed the size
+ *   bound; nothing was written and the cached list is unchanged.
  */
 export class RecipeStoreError extends Error {
   constructor(code, message, options) {
@@ -121,7 +127,7 @@ function corruptError() {
  *
  * @param {{filePath:string, maxEntries?:number,
  *   io?:{readFile:Function, writeFile:Function, rename:Function,
- *     mkdir:Function, unlink:Function}}} options
+ *     mkdir:Function, unlink:Function, stat:Function}}} options
  *   `io` is an optional injection hook for deterministic failure tests; the
  *   default is the real node:fs/promises implementation.
  * @returns {{load:()=>Promise<object[]>, list:()=>object[],
@@ -130,7 +136,7 @@ function corruptError() {
 export function createRecipeStore({
   filePath,
   maxEntries = DEFAULT_MAX_ENTRIES,
-  io = { readFile, writeFile, rename, mkdir, unlink },
+  io = { readFile, writeFile, rename, mkdir, unlink, stat },
 } = {}) {
   if (typeof filePath !== 'string' || filePath.length === 0) {
     throw new TypeError('createRecipeStore requires a non-empty filePath');
@@ -181,6 +187,10 @@ export function createRecipeStore({
     for (const raw of parsed.recipes) {
       const recipe = sanitizeRecipe(raw);
       if (!recipe || ids.has(recipe.id)) throw corruptError();
+      // A stored recipe must satisfy the same "no likely secrets" invariant
+      // as recipes built through recipeFromLaunch. Treat a file that violates
+      // it as corrupt so it is never rewritten from this state.
+      if (isSensitiveArgv(recipe.argv)) throw corruptError();
       ids.add(recipe.id);
       recipes.push(recipe);
     }
@@ -188,6 +198,24 @@ export function createRecipeStore({
   }
 
   async function readStateFromDisk() {
+    let fileSize;
+    try {
+      fileSize = (await io.stat(resolvedPath)).size;
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return [];
+      throw new RecipeStoreError(
+        'recipe-store-unreadable',
+        'The saved recipe file could not be read.',
+        { cause: error },
+      );
+    }
+    // Check the size before reading so a huge file is never loaded into
+    // memory. The post-read check below still guards against a file growing
+    // between the stat and the read.
+    if (typeof fileSize === 'number' && fileSize > MAX_STORED_FILE_BYTES) {
+      throw corruptError();
+    }
+
     let text;
     try {
       text = await io.readFile(resolvedPath, 'utf8');
@@ -207,6 +235,15 @@ export function createRecipeStore({
 
   async function writeState(recipes) {
     const envelope = `${JSON.stringify({ version: STORE_VERSION, recipes }, null, 2)}\n`;
+    // Never write a state that readStateFromDisk would then reject as
+    // corrupt. Compute the serialized UTF-8 byte length before touching disk
+    // or changing the cache.
+    if (Buffer.byteLength(envelope, 'utf8') > MAX_STORED_FILE_BYTES) {
+      throw new RecipeStoreError(
+        'recipe-store-too-large',
+        'The recipe file would be too large to save, so nothing was changed.',
+      );
+    }
     let tempPath = null;
     try {
       await io.mkdir(directory, { recursive: true });
@@ -257,6 +294,12 @@ export function createRecipeStore({
         throw new RecipeStoreError(
           'recipe-store-invalid',
           'The recipe is missing required fields or has an invalid field.',
+        );
+      }
+      if (isSensitiveArgv(normalized.argv)) {
+        throw new RecipeStoreError(
+          'recipe-store-sensitive-argv',
+          'The recipe argv may contain a secret, so it was not saved.',
         );
       }
 
