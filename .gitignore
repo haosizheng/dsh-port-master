@@ -1,0 +1,6 @@
+.DS_Store
+node_modules/
+coverage/
+.superpowers/
+*.log
+.DS_Store
