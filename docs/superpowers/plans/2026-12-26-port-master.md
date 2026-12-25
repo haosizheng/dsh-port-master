@@ -197,8 +197,8 @@
 **Files:**
 - Create: `client.js`
 - Modify: `package.json` add `dsh.client {platform:'web', immediately:true}`, exports `./client`, files, final metadata
-- Create: `locale/en.json`, `locale/zh.json` (Plugin Manager metadata; `meta.title`, `meta.description`, `meta.detail:'docs/DETAIL.md'`)
-- Create: `docs/DETAIL.md`, `README.md`
+- Create: `locale/en.json`, `locale/zh.json` (Plugin Manager metadata; `meta.title`, `meta.description` only)
+- Create: `README.md`
 - Create: `tests/client-static.test.js` (static contract checks only; visible UI is checked after install)
 
 **Interfaces:**
@@ -210,13 +210,13 @@
   - Restart: per-entry busy state; calls POST; success refreshes and reveals actual URL; failure shows summary + collapsible log tail; stillRunning keeps visible starting card; timeout not called success. Disabled reasons visible. Forget recipe requires small in-page confirmation (or accessible confirm modal), not native browser confirm.
   - CSS only via inline styles/one injected style element scoped under `.port-master`; use only theme variables above. Must look consistent in light/dark, responsive at narrow widths, respect `prefers-reduced-motion`.
   - Icon: original self-contained 36×36 SVG (no scripts/styles/foreignObject), concept “plug/port guard” recognizably; no copied brand.
-  - Locale metadata: exact English/Chinese titles `Port Master` / `端口管家`, descriptions of implemented functionality and limitations, `meta.detail` path. DETAIL includes mechanism, usage, safety boundaries (no auto cleanup external, no AI write tools, macOS V1, port change limits, environment not restored, logs memory only); README includes install/verify/config fields. Use `dsh-doc` requirements for files/exports; package `files` includes all runtime/docs/locale/icon files.
-- Static tests: manifest exports/files include every shipped runtime asset; client file shape (loader id, no `@deepseek-ai/dsh-client` import, only allowed CSS vars, uses both endpoints, no `confirm(`/`alert(`), SVG XML-valid by regex/structural check and <256 KiB, locale metadata has title/description/detail both languages, docs exist. These tests do not pretend to verify appearance.
+  - Locale metadata: exact English/Chinese titles `Port Master` / `端口管家`, descriptions include implemented functionality, usage and limitations (no auto cleanup external, no AI write tools, macOS V1, port change limits, environment not restored, logs memory only). Per current `dsh-doc` `plugin-details.md`, omit `meta.detail` because V1 has no feature-image document; put the detailed mechanism, usage, safety boundaries and install/verify/config fields in README. Use `dsh-doc` requirements for files/exports; package `files` includes all runtime/locale/icon/README files.
+- Static tests: manifest exports/files include every shipped runtime asset; client file shape (loader id, no `@deepseek-ai/dsh-client` import, only allowed CSS vars, uses both endpoints, no `confirm(`/`alert(`), SVG XML-valid by regex/structural check and <256 KiB, locale metadata has title/description both languages and no `meta.detail`, README exists. These tests do not pretend to verify appearance.
 - Do not install in this task.
 
 - [ ] **Step 1:** Write failing static contract tests for manifest/client/assets/metadata; run RED.
 - [ ] **Step 2:** Implement client page and localized dictionaries; add `package.json` `dsh.client` etc. Run `node --check client.js`, then tests; fix until GREEN.
-- [ ] **Step 3:** Write icon, DETAIL, README, locale metadata; run full suite; commit.
+- [ ] **Step 3:** Write icon, README, locale metadata; run full suite; commit.
 
 ### Task 9: Integration smoke, review and wrap-up
 
