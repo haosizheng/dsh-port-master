@@ -1,0 +1,357 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import * as fsPromises from 'node:fs/promises';
+import path from 'node:path';
+
+import { createRecipeStore, RecipeStoreError } from '../src/recipe-store.js';
+
+function makeRecipe(id = 'recipe-1', lastUsedAt = 1000, overrides = {}) {
+  return {
+    version: 1,
+    id,
+    cwd: '/Users/alice/projects/shop',
+    projectName: 'shop',
+    argv: ['npm', 'run', 'dev'],
+    port: 5173,
+    framework: 'vite',
+    source: 'external',
+    createdAt: lastUsedAt,
+    lastUsedAt,
+    ...overrides,
+  };
+}
+
+async function setup(t, { maxEntries } = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'port-master-recipe-store-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const filePath = path.join(root, 'nested', 'storages', 'recipes.json');
+  const options = { filePath };
+  if (maxEntries !== undefined) options.maxEntries = maxEntries;
+  return { root, filePath, store: createRecipeStore(options) };
+}
+
+async function writeRecipeFile(filePath, value) {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  await writeFile(filePath, text, 'utf8');
+}
+
+function isStoreError(code) {
+  return (error) => error instanceof RecipeStoreError && error.code === code;
+}
+
+test('load returns empty for a missing file and creates no directories', async (t) => {
+  const { root, filePath, store } = await setup(t);
+
+  assert.deepEqual(store.list(), []);
+  assert.deepEqual(await store.load(), []);
+  assert.deepEqual(store.list(), []);
+  assert.deepEqual(await readdir(root), []);
+  await assert.rejects(stat(filePath), (error) => error.code === 'ENOENT');
+});
+
+test('upsert persists a recipe round-trip and creates parent directories', async (t) => {
+  const { filePath, store } = await setup(t);
+  const recipe = makeRecipe('alpha', 111);
+
+  await store.load();
+  await store.upsert(recipe);
+
+  assert.deepEqual(store.list(), [recipe]);
+  const disk = JSON.parse(await readFile(filePath, 'utf8'));
+  assert.equal(disk.version, 1);
+  assert.deepEqual(disk.recipes, [recipe]);
+  assert.deepEqual(await readdir(path.dirname(filePath)), ['recipes.json']);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual(await reopened.load(), [recipe]);
+  assert.deepEqual(reopened.list(), [recipe]);
+});
+
+test('an upsert on a fresh store reads the existing file instead of clobbering it', async (t) => {
+  const { filePath, store } = await setup(t);
+  await writeRecipeFile(filePath, {
+    version: 1,
+    recipes: [makeRecipe('old', 1000)],
+  });
+
+  await store.upsert(makeRecipe('new', 2000));
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['new', 'old']);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual(
+    (await reopened.load()).map((recipe) => recipe.id),
+    ['new', 'old'],
+  );
+});
+
+test('list sorts by lastUsedAt descending and keeps only the newest 8 by default', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  for (let index = 0; index < 10; index += 1) {
+    await store.upsert(makeRecipe(`r${index}`, 1000 + index));
+  }
+
+  const expectedIds = ['r9', 'r8', 'r7', 'r6', 'r5', 'r4', 'r3', 'r2'];
+  assert.deepEqual(store.list().map((recipe) => recipe.id), expectedIds);
+
+  const disk = JSON.parse(await readFile(filePath, 'utf8'));
+  assert.equal(disk.recipes.length, 8);
+  assert.deepEqual(disk.recipes.map((recipe) => recipe.id), expectedIds);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual(
+    (await reopened.load()).map((recipe) => recipe.id),
+    expectedIds,
+  );
+});
+
+test('maxEntries caps the store to the newest lastUsedAt entries', async (t) => {
+  const { store } = await setup(t, { maxEntries: 2 });
+  await store.load();
+
+  await store.upsert(makeRecipe('first', 100));
+  await store.upsert(makeRecipe('newest', 300));
+  await store.upsert(makeRecipe('middle', 200));
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['newest', 'middle']);
+
+  // An older recipe does not evict a newer one.
+  await store.upsert(makeRecipe('ancient', 50));
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['newest', 'middle']);
+});
+
+test('upserting the same id keeps one entry with its stored createdAt and latest lastUsedAt', async (t) => {
+  const { store } = await setup(t);
+  await store.load();
+
+  await store.upsert(makeRecipe('same', 100, { createdAt: 100, port: 5173 }));
+  await store.upsert(
+    makeRecipe('same', 500, { createdAt: 500, port: 6000, framework: 'next' }),
+  );
+
+  let list = store.list();
+  assert.equal(list.length, 1);
+  assert.deepEqual(list[0], {
+    ...makeRecipe('same', 500, {
+      createdAt: 100,
+      port: 6000,
+      framework: 'next',
+    }),
+  });
+
+  await store.upsert(makeRecipe('same', 300, { createdAt: 50, port: 7000 }));
+  list = store.list();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].port, 7000);
+  assert.equal(list[0].createdAt, 100);
+  assert.equal(list[0].lastUsedAt, 500);
+});
+
+test('a recipe with a legitimate empty-string argument still round-trips', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  const recipe = makeRecipe('empty-arg', 1000, {
+    argv: ['node', 'server.js', '--title', ''],
+  });
+
+  await store.upsert(recipe);
+  assert.deepEqual(store.list(), [recipe]);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual(await reopened.load(), [recipe]);
+});
+
+test('remove deletes one recipe, persists it, and reports a missing id', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  await store.upsert(makeRecipe('one', 1000));
+  await store.upsert(makeRecipe('two', 2000));
+
+  assert.equal(await store.remove('one'), true);
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['two']);
+  assert.equal(await store.remove('does-not-exist'), false);
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['two']);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual((await reopened.load()).map((recipe) => recipe.id), ['two']);
+});
+
+test('upsert persists only the canonical recipe fields, never env or logs', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  const withExtras = {
+    ...makeRecipe('clean', 1000),
+    env: { SECRET: 'do-not-write' },
+    logs: ['do-not-write-log'],
+    pid: 4242,
+  };
+
+  await store.upsert(withExtras);
+
+  assert.deepEqual(store.list(), [makeRecipe('clean', 1000)]);
+  const raw = await readFile(filePath, 'utf8');
+  assert.equal(raw.includes('do-not-write'), false);
+  assert.equal(raw.includes('SECRET'), false);
+  assert.equal(raw.includes('4242'), false);
+});
+
+test('corrupt JSON throws an explicit code and is never overwritten', async (t) => {
+  const { filePath, store } = await setup(t);
+  const original = '{"version":1,"recipes":[';
+  await writeRecipeFile(filePath, original);
+
+  await assert.rejects(store.load(), isStoreError('recipe-store-corrupt'));
+  assert.equal(await readFile(filePath, 'utf8'), original);
+  assert.deepEqual(store.list(), []);
+
+  await assert.rejects(
+    store.upsert(makeRecipe('should-not-write', 1000)),
+    isStoreError('recipe-store-corrupt'),
+  );
+  assert.equal(await readFile(filePath, 'utf8'), original);
+  await assert.rejects(
+    store.remove('anything'),
+    isStoreError('recipe-store-corrupt'),
+  );
+  assert.equal(await readFile(filePath, 'utf8'), original);
+  assert.deepEqual(await readdir(path.dirname(filePath)), ['recipes.json']);
+
+  // A successful reload after the file is repaired clears the corrupt state.
+  await writeRecipeFile(filePath, {
+    version: 1,
+    recipes: [makeRecipe('repaired', 2000)],
+  });
+  assert.deepEqual((await store.load()).map((recipe) => recipe.id), ['repaired']);
+  await store.upsert(makeRecipe('after', 3000));
+  assert.deepEqual(store.list().map((recipe) => recipe.id), ['after', 'repaired']);
+});
+
+test('structurally invalid store files are corrupt as a whole and left unchanged', async (t) => {
+  const invalidFiles = [
+    JSON.stringify({ version: 2, recipes: [] }),
+    JSON.stringify({ version: 1, recipes: {} }),
+    JSON.stringify({ version: 1, recipes: [{ id: 'broken' }] }),
+    JSON.stringify({ version: 1, recipes: [makeRecipe('ok', 1), { id: 'broken' }] }),
+    JSON.stringify({ recipes: [makeRecipe('no-version', 1)] }),
+    JSON.stringify(null),
+  ];
+
+  for (const original of invalidFiles) {
+    const { filePath, store } = await setup(t);
+    await writeRecipeFile(filePath, original);
+
+    await assert.rejects(store.load(), isStoreError('recipe-store-corrupt'), original);
+    assert.equal(await readFile(filePath, 'utf8'), original);
+    await assert.rejects(
+      store.upsert(makeRecipe('nope', 1)),
+      isStoreError('recipe-store-corrupt'),
+    );
+    assert.equal(await readFile(filePath, 'utf8'), original);
+  }
+});
+
+test('upsert rejects an invalid recipe without writing anything', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+
+  const invalidRecipes = [
+    null,
+    { ...makeRecipe(), version: 2 },
+    { ...makeRecipe(), id: '' },
+    { ...makeRecipe(), cwd: '' },
+    { ...makeRecipe(), argv: 'npm run dev' },
+    { ...makeRecipe(), argv: ['npm', 42] },
+    { ...makeRecipe(), port: 0 },
+    { ...makeRecipe(), framework: 7 },
+    { ...makeRecipe(), source: 'guessed' },
+    { ...makeRecipe(), lastUsedAt: NaN },
+  ];
+
+  for (const recipe of invalidRecipes) {
+    await assert.rejects(
+      store.upsert(recipe),
+      isStoreError('recipe-store-invalid'),
+      JSON.stringify(recipe),
+    );
+  }
+  await assert.rejects(stat(filePath), (error) => error.code === 'ENOENT');
+  assert.deepEqual(store.list(), []);
+});
+
+test('concurrent upserts are serialized without lost updates', async (t) => {
+  const { filePath, store } = await setup(t, { maxEntries: 100 });
+  await store.load();
+
+  const recipes = Array.from({ length: 16 }, (_, index) =>
+    makeRecipe(`r${index}`, 1000 + index),
+  );
+  await Promise.all(recipes.map((recipe) => store.upsert(recipe)));
+
+  const expectedIds = recipes
+    .map((recipe) => recipe.id)
+    .reverse();
+  assert.deepEqual(store.list().map((recipe) => recipe.id), expectedIds);
+
+  const disk = JSON.parse(await readFile(filePath, 'utf8'));
+  assert.equal(disk.recipes.length, 16);
+  assert.deepEqual(disk.recipes.map((recipe) => recipe.id), expectedIds);
+
+  const reopened = createRecipeStore({ filePath, maxEntries: 100 });
+  assert.deepEqual(
+    (await reopened.load()).map((recipe) => recipe.id),
+    expectedIds,
+  );
+});
+
+test('a queued load observes a write queued before it', async (t) => {
+  const { store } = await setup(t);
+  const recipe = makeRecipe('ordered', 1000);
+
+  const [writeResult, loaded] = await Promise.all([store.upsert(recipe), store.load()]);
+  assert.deepEqual(writeResult, recipe);
+  assert.deepEqual(loaded, [recipe]);
+});
+
+test('a failed atomic rename cleans up its temp file and leaves prior state intact', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  await store.upsert(makeRecipe('kept', 500));
+
+  const tempPaths = [];
+  const failingIo = {
+    ...fsPromises,
+    rename: async (from) => {
+      tempPaths.push(from);
+      throw Object.assign(new Error('rename refused'), { code: 'EXDEV' });
+    },
+  };
+  const failing = createRecipeStore({ filePath, io: failingIo });
+  assert.deepEqual((await failing.load()).map((recipe) => recipe.id), ['kept']);
+
+  await assert.rejects(
+    failing.upsert(makeRecipe('cannot-write', 1000)),
+    isStoreError('recipe-store-write-failed'),
+  );
+  assert.deepEqual(failing.list().map((recipe) => recipe.id), ['kept']);
+
+  assert.equal(tempPaths.length, 1);
+  assert.equal(path.dirname(tempPaths[0]), path.dirname(filePath));
+  await assert.rejects(stat(tempPaths[0]), (error) => error.code === 'ENOENT');
+  assert.deepEqual(await readdir(path.dirname(filePath)), ['recipes.json']);
+
+  // The previous store contents are intact and a new store can use the file.
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual((await reopened.load()).map((recipe) => recipe.id), ['kept']);
+  await reopened.upsert(makeRecipe('retry', 2000));
+  assert.deepEqual(reopened.list().map((recipe) => recipe.id), ['retry', 'kept']);
+});
+
+test('load reports an unreadable path with a coded error', async (t) => {
+  const { filePath, store } = await setup(t);
+  await mkdir(filePath, { recursive: true });
+
+  await assert.rejects(store.load(), isStoreError('recipe-store-unreadable'));
+  assert.deepEqual(store.list(), []);
+});
