@@ -21,7 +21,7 @@
 - Every stop/restart is a user action from the page; there are **no** AI stop/start tools. The only model tools are read-only `port_master_scan` and `port_master_check_port({port})`. AI gets a short prompt telling it to check a port before starting a dev server and not silently increment ports.
 - Every target is revalidated against a fresh scan before acting (PID + process start identity + ports). Stale targets fail; success is shown only after re-scan proves the target gone / a new owned listener is visible. Never display the requested port as the actual port before observation.
 - Only processes started and held by Port Master in this DSH run may be cleaned automatically on normal plugin unload / DSH exit. External services are never auto-ended. Recipes survive restart. Starting/stopping is serialized server-side; UI disabling is feedback, not the lock.
-- UI: client uses only `window.__ModuleLoader__.load` / React from the module loader; do not import DSH Client packages or arbitrary CDNs. Use only the 13 live `--dsw-alias-*` / `--dsw-specific-sidebar-fill` tokens for color; support light/dark, zh/en, keyboard focus, Escape-close and reduced motion. Poll about 3 s only while the page is mounted/visible; add manual refresh.
+- UI: client uses only `window.__ModuleLoader__.load` / React from the module loader; do not import DSH Client packages or arbitrary CDNs. Use only the live `--dsw-alias-*` / `--dsw-specific-sidebar-fill` tokens for color; support light/dark, zh/en, keyboard focus, Escape-close and reduced motion. Poll about 3 s only while the page is mounted/visible; add manual refresh.
 - All commands are argv arrays via `execFile`/`spawn`, `shell: false`; escape-free parsing is required. All lists/streams are bounded. Errors return codes and plain-language messages; no stack traces or secrets to the client/model.
 - Follow TDD for behavior: write a failing test, run it to see the expected failure, implement minimally, rerun focused tests and full `npm test`, then commit. Do not commit generated caches, temp fixtures or secrets.
 
@@ -38,7 +38,7 @@
 ### Task 1: Foundation, macOS output parsers and project metadata
 
 **Files:**
-- Create: `package.json`, `cordis.patch.yml`, `.gitignore`, `LICENSE`
+- Create: `package.json`, `cordis.patch.yml`, `index.js` (minimal placeholder until Task 7), `LICENSE`; verify existing `.gitignore`
 - Create: `src/scanner/parse.js`, `src/project.js`
 - Create: `tests/parse.test.js`, `tests/project.test.js`, fixtures under `tests/fixtures/project-*`
 - Modify: existing design file only if a path/link requires it (not expected)
@@ -66,7 +66,7 @@
 
 **Interfaces:**
 - `process-tree.js`: `descendantPids(rootPid, processes)`, `ancestorChain(pid, processes)`, `childrenIndex(processes)`. Pure, cycle-safe, excludes missing PIDs.
-- `classify.js`: `buildServiceSnapshot({ listeners, processes, cwds, projectInfos, runtime, config, now = Date.now() }) -> { services, ignored }`.
+- `classify.js`: `buildServiceSnapshot({ listeners, processes, cwds, projectInfos, runtime, config, now = Date.now() }) -> { services, ignored }`. `processes` is an array of `ProcessRecord`; `cwds` and `projectInfos` are maps.
   - `runtime = { currentPid:number, dshPorts:number[], dshDirs:string[] }`; `config` has `protectedPorts`, `protectedProcesses`, `protectedCwds`.
   - Protection checks executable path/cwd inside `dshDirs`, current PID and its ancestor chain, DSH advertised ports, other-user PIDs, system paths / `/Applications` except a user project cwd (DSH dirs already cover DSH app), database/proxy process signatures (postgres/mysqld/redis-server/mongod/Clash/Mihomo/Surge etc.), port <1024, configured items. **Do not protect every descendant of currentPid.** A tool-launched Vite project is actionable.
   - A candidate needs current user, a real project cwd (not DSH/system), and dev evidence (framework detected from command or project deps, or a known package-manager dev script with runtime). Ambiguous listener is in `ignored`, not actionable.
@@ -86,7 +86,7 @@
 - Create: `tests/scanner-macos.test.js`, `tests/process-control.test.js`
 
 **Interfaces:**
-- `createMacScanner({ platform=process.platform, run=execFileAsync, getuid=process.getuid } = {}) -> { scan(): Promise<{listeners, processes, cwds}> }`. `scan()` runs without a shell:
+- `createMacScanner({ platform=process.platform, run=execFileAsync, getuid=process.getuid } = {}) -> { scan(): Promise<{listeners, processes: ProcessRecord[], cwds}> }`. `scan()` runs without a shell:
   - `lsof -nP -iTCP -sTCP:LISTEN -FpcnPTL`
   - `ps -axo pid=,ppid=,pgid=,uid=,lstart=,etime=,rss=,command=` with `LC_ALL=C`
   - cwd queries for unique listener PIDs plus their same-user ancestor chains via bounded `lsof -a -d cwd -Fn -p <comma-list>` batches.
@@ -106,7 +106,7 @@
 - Create: `tests/recipes.test.js`, `tests/ports.test.js`, `tests/recipe-store.test.js`
 
 **Interfaces:**
-- Recipe: `{ id, cwd, projectName, argv:string[], port:number, framework:string|null, source:'managed'|'external', createdAt:number, lastUsedAt:number }`, schema version 1. No environment fields. Recipe IDs deterministic from cwd + argv.
+- Recipe: `{ version:1, id, cwd, projectName, argv:string[], port:number, framework:string|null, source:'managed'|'external', createdAt:number, lastUsedAt:number }`. No environment fields. Recipe IDs deterministic from cwd + argv.
 - `recipes.js`: `isSensitiveArgv(argv)`, `redactArgv(argv)`, `recipeFromLaunch({cwd,projectName,argv,port,framework,source,now}) -> {ok:true,recipe}|{ok:false,reason}`, `inferRecipeFromService(service, rootProcess, {now})` (conservative).
   - Sensitive: secret-ish flag names (`token`, `secret`, `password`, `passwd`, `api_key`, `auth`, `cookie`) with values, or obvious token-like values. Stop never depends on this check; it only disables saving/restart.
   - For an external service, reconstruct only known simple launch shapes from the ps command line: package-manager script forms (e.g. `npm run dev`, `pnpm dev`) and simple direct forms (`vite`, `next dev`, `node server.js`, `python -m http.server 8000`). Quoting from ps is lossy: when shape is unclear (arbitrary extra args, shell wrappers, ambiguous whitespace), return `{ok:false, reason:'ambiguous-command'}`. Never use `sh -c` to “preserve” it.
@@ -241,6 +241,6 @@
 
 - Spec coverage: scanning, protected candidates, page, confirm, stop, remember, restart with port strategy, read-only tools/prompt, lifecycle, storage, metadata/icon/docs, tests.
 - Test-first steps are present in every behavioral task. Unspecified choices are confined to Task 9 final verification and the builder-owned UI details.
-- Shared names/types appear in the Interfaces blocks of producers and consumers (targetId, recipeId, Snapshot, Scope).
+- Shared names/types appear in the Interfaces blocks of producers and consumers (targetId, recipeId and snapshot fields).
 - Review Focus has five concrete conditions, each pinned to tests in Tasks 2, 4, 5/6.
 - Not implemented by this plan: auto cleanup of external services, write tools, Windows/Linux, arbitrary command entry, installation without consent.
