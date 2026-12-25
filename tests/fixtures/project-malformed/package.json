@@ -1,0 +1,5 @@
+{
+  "name": "broken",
+  "dependencies": {
+    "vite": "^5.0.0"
+  }
