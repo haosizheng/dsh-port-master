@@ -94,6 +94,18 @@ const PROXY_PREFIXES = [
 // development scripts, and only when a runtime is actually in the tree.
 const DEV_SCRIPT_NAMES = new Set(['dev', 'develop', 'start', 'serve', 'preview']);
 
+// Single-command orchestrators that commonly wrap one dev service (and are
+// not shared multi-service supervisors such as pm2).
+const DEV_RUNNER_NAMES = new Set([
+  'concurrently',
+  'nodemon',
+  'tsx',
+  'ts-node',
+  'ts-node-esm',
+  'vite-node',
+  'webpack-dev-server',
+]);
+
 const PACKAGE_MANAGER_TOKENS = new Map([
   ['npm', 'npm'],
   ['npm-cli.js', 'npm'],
@@ -629,16 +641,137 @@ export function buildServiceSnapshot(input = {}) {
     return false;
   }
 
-  const listenerContextsByAncestor = new Map();
+  function isPackageManagerProcess(record) {
+    if (!record) return false;
+    const names = [baseNameOf(record.executable).toLowerCase()];
+    for (const token of tokensOf(record.command)) {
+      names.push(baseNameOf(token).toLowerCase());
+    }
+    return names.some((name) => PACKAGE_MANAGER_TOKENS.has(name));
+  }
+
+  function looksLikeScriptPath(token) {
+    if (typeof token !== 'string' || !token || token.startsWith('-')) return false;
+    if (token.includes('/')) return true;
+    return /\.(?:[cm]?js|jsx|tsx?|mts|cts|py|rb|php|pl|sh)$/i.test(token);
+  }
+
+  // A shared daemon/supervisor is never a dev launcher root, even when its
+  // script lives inside the project and it starts several listener branches.
+  function isSupervisorLikeProcess(record) {
+    const names = [baseNameOf(record.executable).toLowerCase()];
+    const tokens = tokensOf(record.command);
+    for (const token of tokens) {
+      if (!looksLikeScriptPath(token)) continue;
+      const name = baseNameOf(token).toLowerCase();
+      if (name) names.push(name);
+    }
+    if (tokens[0]) names.push(baseNameOf(tokens[0]).toLowerCase());
+
+    return names.some(
+      (name) =>
+        name.startsWith('pm2') ||
+        name.includes('daemon') ||
+        name.includes('supervisor') ||
+        name === 'forever' ||
+        name === 'forever.js',
+    );
+  }
+
+  function runtimeScriptInsideProject(record) {
+    if (!isRuntimeRecord(record)) return false;
+    const cwd = normalizePath(cwdOf(record.pid));
+    if (!cwd) return false;
+    const tokens = tokensOf(record.command);
+    for (let index = 1; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (!looksLikeScriptPath(token)) continue;
+      const resolved =
+        normalizePath(token) ?? normalizePath(pathPosix.resolve(cwd, token));
+      if (resolved && isWithin(resolved, cwd)) return true;
+    }
+    return false;
+  }
+
+  function executableInsideProject(record) {
+    const cwd = normalizePath(cwdOf(record.pid));
+    const executable = normalizePath(record.executable);
+    return Boolean(
+      cwd && executable && executable !== cwd && isWithin(executable, cwd),
+    );
+  }
+
+  // A recognized single dev launcher owns its whole descendant tree: a
+  // package-manager script, a framework CLI, a dev runner, or a runtime
+  // executing a project-local script (node dev.js, python app.py, ...).
+  function isRecognizedDevLauncher(record) {
+    if (!record) return false;
+    if (isSupervisorLikeProcess(record)) return false;
+    if (isPackageManagerProcess(record)) return true;
+    if (detectCommandFramework(record.command)) return true;
+    if (
+      tokensOf(record.command).some((token) =>
+        DEV_RUNNER_NAMES.has(baseNameOf(token).toLowerCase()),
+      )
+    ) {
+      return true;
+    }
+    if (runtimeScriptInsideProject(record)) return true;
+    if (executableInsideProject(record)) return true;
+    return false;
+  }
+
+  // Unrecognized ancestors normally stop root climbing. A protected ancestor
+  // (database, configured process, other-user, system path, protected port,
+  // ...) must stay in the group so the group protection check blocks the
+  // service instead of hiding it.
+  function recordIsProtectedAncestor(record) {
+    for (const raw of listeners) {
+      if (!raw || raw.pid !== record.pid) continue;
+      if (!Number.isSafeInteger(raw.port)) continue;
+      if (
+        raw.port < 1024 ||
+        dshPorts.has(raw.port) ||
+        protectedPorts.has(raw.port)
+      ) {
+        return true;
+      }
+    }
+    if (
+      currentUid !== null &&
+      Number.isSafeInteger(record.uid) &&
+      record.uid !== currentUid
+    ) {
+      return true;
+    }
+    if (signatureForNames(recordSignatureNames(record))) return true;
+    if (recordHasProtectedName(record)) return true;
+
+    const cwd = normalizePath(cwdOf(record.pid));
+    if (cwd) {
+      if (protectedCwdDirs.some((dir) => isWithin(cwd, dir))) return true;
+      if (isApplicationsPath(cwd) || isSystemPath(cwd)) return true;
+    }
+    const executable = normalizePath(record.executable);
+    if (
+      executable &&
+      !isProjectCwd(cwd) &&
+      (isSystemPath(executable) || isApplicationsPath(executable))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   const boundaryMemo = new Map();
   const boundaryVisiting = new Set();
 
-  // Root climbing stops at PID 1, DSH itself, GUI/terminal applications, and
-  // real shells. A non-interactive `-c` shell wrapper belongs to the
-  // surrounding service when its parent is itself a service process. This is
-  // recursive: nested wrappers (npm -> sh -c concurrently -> node concurrently
-  // -> sh -c vite) are traversed at any depth, while a top-level shell below
-  // DSH or a terminal remains a boundary.
+  // Root climbing stops at PID 1, DSH itself, GUI/terminal applications, real
+  // shells, and unrecognized non-shell ancestors (shared daemons/supervisors
+  // or unknown wrappers). Recognized single dev launchers own their tree even
+  // across subdirectories. A non-interactive `-c` shell wrapper belongs to
+  // the surrounding service when its parent is itself a service process; this
+  // recurses so nested wrappers are traversed at any depth.
   function isBoundary(record) {
     if (!record) return true;
     if (boundaryMemo.has(record.pid)) return boundaryMemo.get(record.pid);
@@ -652,41 +785,17 @@ export function buildServiceSnapshot(input = {}) {
     else if (isShellRecord(record)) {
       const parent = byPid.get(record.ppid);
       boundary = !(isCommandShell(record) && parent && !isBoundary(parent));
-    } else {
+    } else if (isRecognizedDevLauncher(record)) {
       boundary = false;
+    } else if (recordIsProtectedAncestor(record)) {
+      boundary = false;
+    } else {
+      boundary = true;
     }
 
     boundaryVisiting.delete(record.pid);
     boundaryMemo.set(record.pid, boundary);
     return boundary;
-  }
-
-  function effectiveCwd(pid) {
-    let cursor = byPid.get(pid);
-    const seen = new Set();
-    while (cursor && !seen.has(cursor.pid)) {
-      seen.add(cursor.pid);
-      const cwd = normalizePath(cwdOf(cursor.pid));
-      if (cwd) return cwd;
-      cursor = byPid.get(cursor.ppid);
-    }
-    return null;
-  }
-
-  function hasPackageScriptAncestor(pid) {
-    let cursor = byPid.get(pid);
-    const seen = new Set();
-    while (cursor && !seen.has(cursor.pid)) {
-      seen.add(cursor.pid);
-      if (packageManagerDevScript(cursor.command)) return true;
-      cursor = byPid.get(cursor.ppid);
-    }
-    return false;
-  }
-
-  function spansDifferentListenerCwds(pid) {
-    const contexts = listenerContextsByAncestor.get(pid);
-    return Boolean(contexts && contexts.size > 1);
   }
 
   function findRootPid(startPid) {
@@ -699,16 +808,6 @@ export function buildServiceSnapshot(input = {}) {
       const parent = byPid.get(ppid);
       if (!parent) break;
       if (isBoundary(parent)) break;
-      // A shared non-shell ancestor can own separate project services (pm2-like
-      // daemons). Never merge listeners with different project cwds through it.
-      // A package-manager dev script above is one command and may span its
-      // script's branches (e.g. concurrently across sub-projects).
-      if (
-        spansDifferentListenerCwds(parent.pid) &&
-        !hasPackageScriptAncestor(parent.pid)
-      ) {
-        break;
-      }
       root = ppid;
       seen.add(ppid);
       cursor = parent;
@@ -763,7 +862,6 @@ export function buildServiceSnapshot(input = {}) {
 
   const pendingIgnored = [];
   const groups = new Map();
-  const listenerEntries = [];
 
   for (const raw of listeners) {
     if (!raw || typeof raw !== 'object') continue;
@@ -778,41 +876,21 @@ export function buildServiceSnapshot(input = {}) {
       continue;
     }
 
-    listenerEntries.push({
+    const listener = {
       pid,
-      listener: {
-        pid,
-        port,
-        host: typeof raw.host === 'string' ? raw.host.trim() : '',
-        command: typeof raw.command === 'string' ? raw.command : '',
-        user: typeof raw.user === 'string' ? raw.user : '',
-      },
-    });
-  }
+      port,
+      host: typeof raw.host === 'string' ? raw.host.trim() : '',
+      command: typeof raw.command === 'string' ? raw.command : '',
+      user: typeof raw.user === 'string' ? raw.user : '',
+    };
 
-  // Listener project cwds by ancestor: lets root climbing notice a shared
-  // non-shell ancestor (pm2-like daemon) that spans different projects.
-  for (const entry of listenerEntries) {
-    const context = effectiveCwd(entry.pid);
-    if (context === null) continue;
-    for (const ancestorPid of [entry.pid, ...ancestorChain(entry.pid, processes)]) {
-      let contexts = listenerContextsByAncestor.get(ancestorPid);
-      if (!contexts) {
-        contexts = new Set();
-        listenerContextsByAncestor.set(ancestorPid, contexts);
-      }
-      contexts.add(context);
-    }
-  }
-
-  for (const entry of listenerEntries) {
-    const rootPid = findRootPid(entry.pid);
+    const rootPid = findRootPid(pid);
     let group = groups.get(rootPid);
     if (!group) {
       group = [];
       groups.set(rootPid, group);
     }
-    group.push(entry.listener);
+    group.push(listener);
   }
 
   const services = [];
@@ -985,27 +1063,6 @@ export function buildServiceSnapshot(input = {}) {
       continue;
     }
 
-    // --- Only same-service descendants are signalled. The listener ancestry
-    // path always belongs to the service; any other descendant must share the
-    // service's project cwd (nearest known cwd) to count as the same tree.
-    const pathPids = new Set([rootPid]);
-    for (const listener of groupListeners) {
-      pathPids.add(listener.pid);
-      if (listener.pid === rootPid) continue;
-      for (const ancestorPid of ancestorChain(listener.pid, processes)) {
-        if (ancestorPid === rootPid) break;
-        pathPids.add(ancestorPid);
-      }
-    }
-    const includedPids = groupPids.filter((pid) => {
-      if (pathPids.has(pid)) return true;
-      const context = effectiveCwd(pid);
-      return context === null || context === cwd;
-    });
-    const includedRecords = includedPids
-      .map((pid) => byPid.get(pid))
-      .filter(Boolean);
-
     // --- Project name and framework evidence.
     let projectName = '';
     let projectFramework = null;
@@ -1026,7 +1083,7 @@ export function buildServiceSnapshot(input = {}) {
 
     const evidenceOrder = [];
     for (const listener of orderedListeners) evidenceOrder.push(listener.pid);
-    evidenceOrder.push(rootPid, ...includedPids);
+    evidenceOrder.push(rootPid, ...groupPids);
     const seenEvidencePids = new Set();
 
     let commandFramework = null;
@@ -1046,7 +1103,7 @@ export function buildServiceSnapshot(input = {}) {
       }
     }
 
-    const hasRuntime = includedRecords.some((record) => isRuntimeRecord(record));
+    const hasRuntime = records.some((record) => isRuntimeRecord(record));
     const scriptEvidence = Boolean(packageScript && hasRuntime);
     if (!commandFramework && !projectFramework && !scriptEvidence) {
       addIgnoredGroup(ignored, groupListeners, 'other', 'no-dev-evidence');
@@ -1071,7 +1128,7 @@ export function buildServiceSnapshot(input = {}) {
 
     let memoryKb = 0;
     const counted = new Set();
-    for (const pid of includedPids) {
+    for (const pid of groupPids) {
       if (counted.has(pid)) continue;
       counted.add(pid);
       const record = byPid.get(pid);
@@ -1094,7 +1151,7 @@ export function buildServiceSnapshot(input = {}) {
     services.push({
       targetId: serviceTargetId({ rootPid, startedAt, ports }),
       rootPid,
-      pids: includedPids,
+      pids: groupPids,
       cwd,
       projectName,
       framework,

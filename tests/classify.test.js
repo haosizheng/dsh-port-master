@@ -403,41 +403,171 @@ test('a shared pm2-like daemon does not merge or signal unrelated project servic
   }
 });
 
-test('descendants that do not share the service cwd are left out of pids and memory', () => {
-  const OTHER = '/Users/me/projects/beta';
+test('a shared pm2-like daemon does not merge same-cwd unrelated services', () => {
+  const ALPHA = '/Users/me/projects/alpha';
   const processes = withDsh(
     shell(200, 1),
-    proc(1400, 200, { command: 'node app.js', rssKb: 100 }),
-    proc(1410, 1400, {
-      command: 'node /Users/me/projects/web-app/node_modules/vite/bin/vite.js',
+    proc(1200, 200, {
+      executable: '/usr/local/bin/node',
+      command: 'node /Users/me/.pm2/pm2-daemon.js',
+      rssKb: 900,
+    }),
+    proc(1300, 1200, {
+      command: 'node /Users/me/projects/alpha/node_modules/vite/bin/vite.js',
+      rssKb: 400,
+    }),
+    proc(1310, 1200, { command: 'node server.js', rssKb: 200 }),
+  );
+
+  const result = snapshot({
+    listeners: [listener(1300, 5173), listener(1310, 8080)],
+    processes,
+    cwds: new Map([
+      [200, '/Users/me'],
+      [1200, '/Users/me/.pm2'],
+      [1300, ALPHA],
+      [1310, ALPHA],
+    ]),
+    projectInfos: new Map([[ALPHA, { name: 'alpha', framework: 'vite' }]]),
+  });
+
+  assert.deepEqual(result.ignored, []);
+  assert.deepEqual(
+    result.services.map((service) => service.rootPid),
+    [1300, 1310],
+  );
+  const vite = serviceByRoot(result, 1300);
+  assert.deepEqual(vite.pids, [1300]);
+  assert.equal(vite.cwd, ALPHA);
+  assert.equal(vite.projectName, 'alpha');
+  assert.equal(vite.framework, 'vite');
+  assert.equal(vite.confidence, 'high');
+
+  const server = serviceByRoot(result, 1310);
+  assert.deepEqual(server.pids, [1310]);
+  assert.equal(server.cwd, ALPHA);
+  assert.equal(server.projectName, 'alpha');
+  assert.equal(server.framework, 'vite');
+  assert.equal(server.confidence, 'medium');
+
+  for (const service of result.services) {
+    assert.equal(service.pids.includes(1200), false);
+    assert.equal(service.pids.includes(1300) && service.pids.includes(1310), false);
+  }
+});
+
+test('one non-package-manager launcher owns branches in different cwds', () => {
+  const ALPHA = '/Users/me/projects/alpha';
+  const WEB = `${ALPHA}/web`;
+  const API = `${ALPHA}/api`;
+  const processes = withDsh(
+    shell(200, 1),
+    proc(1200, 200, {
+      executable: '/usr/local/bin/node',
+      command: 'node dev.js',
       rssKb: 200,
     }),
-    proc(1420, 1400, {
-      command: 'node /Users/me/projects/beta/server.js',
+    proc(1300, 1200, {
+      command: 'node /Users/me/projects/alpha/web/node_modules/vite/bin/vite.js',
+      rssKb: 500,
+    }),
+    proc(1310, 1200, {
+      command: 'node /Users/me/projects/alpha/api/server.js',
       rssKb: 300,
     }),
   );
 
   const result = snapshot({
-    listeners: [listener(1410, 5173)],
+    listeners: [listener(1300, 5173), listener(1310, 3000)],
     processes,
     cwds: new Map([
-      [200, PROJECT],
-      [1400, PROJECT],
-      [1410, PROJECT],
-      [1420, OTHER],
+      [200, ALPHA],
+      [1200, ALPHA],
+      [1300, WEB],
+      [1310, API],
     ]),
-    projectInfos: VITE_PROJECTS,
+    projectInfos: new Map([
+      [WEB, { name: 'alpha-web', framework: 'vite' }],
+      [API, { name: 'alpha-api', framework: null }],
+    ]),
   });
 
   assert.deepEqual(result.ignored, []);
   assert.equal(result.services.length, 1);
   const service = result.services[0];
-  assert.equal(service.rootPid, 1400);
-  assert.deepEqual(service.pids, [1400, 1410]);
-  assert.equal(service.memoryKb, 300);
+  assert.equal(service.rootPid, 1200);
+  assert.deepEqual(service.pids, [1200, 1300, 1310]);
+  assert.deepEqual(service.ports, [3000, 5173]);
+  assert.equal(service.command, 'node dev.js');
+  assert.equal(service.executable, '/usr/local/bin/node');
   assert.equal(service.framework, 'vite');
-  assert.equal(service.pids.includes(1420), false);
+  assert.equal(service.confidence, 'high');
+  assert.equal(service.memoryKb, 1000);
+});
+
+test('a package-script service keeps workers under a non-primary listener branch in memory', () => {
+  const MONO = '/Users/me/projects/mono';
+  const WEB = `${MONO}/web`;
+  const API = `${MONO}/api`;
+  const processes = withDsh(
+    shell(200, 1),
+    proc(1000, 200, {
+      executable: '/usr/local/bin/npm',
+      command: 'npm run dev',
+      rssKb: 200,
+    }),
+    proc(1010, 1000, {
+      executable: '/bin/sh',
+      command: 'sh -c concurrently "vite" "node api.js"',
+    }),
+    proc(1020, 1010, {
+      executable: '/usr/local/bin/node',
+      command:
+        'node /Users/me/projects/mono/node_modules/.bin/concurrently "vite" "node api.js"',
+    }),
+    proc(1030, 1020, { executable: '/bin/sh', command: 'sh -c vite' }),
+    proc(1040, 1030, {
+      command: 'node /Users/me/projects/mono/web/node_modules/vite/bin/vite.js',
+      rssKb: 800,
+    }),
+    proc(1041, 1040, {
+      command:
+        'node /Users/me/projects/mono/web/node_modules/esbuild/bin/esbuild',
+      rssKb: 150,
+    }),
+    proc(1050, 1020, { executable: '/bin/sh', command: 'sh -c node api.js' }),
+    proc(1060, 1050, { command: 'node api.js', rssKb: 300 }),
+  );
+
+  const result = snapshot({
+    listeners: [listener(1040, 5173), listener(1060, 3000)],
+    processes,
+    cwds: new Map([
+      [200, MONO],
+      [1000, MONO],
+      [1010, MONO],
+      [1020, MONO],
+      [1030, WEB],
+      [1040, WEB],
+      [1041, WEB],
+      [1050, API],
+      [1060, API],
+    ]),
+    projectInfos: new Map([
+      [WEB, { name: 'mono-web', framework: 'vite' }],
+      [API, { name: 'mono-api', framework: null }],
+    ]),
+  });
+
+  assert.deepEqual(result.ignored, []);
+  assert.equal(result.services.length, 1);
+  const service = result.services[0];
+  assert.equal(service.rootPid, 1000);
+  assert.equal(service.primaryPort, 3000);
+  assert.deepEqual(service.pids, [1000, 1010, 1020, 1030, 1040, 1041, 1050, 1060]);
+  assert.equal(service.pids.includes(1041), true);
+  assert.equal(service.memoryKb, 1850);
+  assert.equal(service.framework, 'vite');
 });
 
 test('protects the current DSH pid and its ancestor chain instead of every descendant', () => {
