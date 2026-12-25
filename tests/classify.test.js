@@ -293,6 +293,153 @@ test('one root with several listeners is one service and memory is deduplicated'
   assert.equal(service.framework, 'vite');
 });
 
+test('nested non-package-manager shells stay inside the npm-rooted service', () => {
+  const processes = withDsh(
+    shell(950, CURRENT_PID, { command: 'zsh -c npm run dev' }),
+    proc(1000, 950, {
+      executable: '/usr/local/bin/npm',
+      command: 'npm run dev',
+      rssKb: 200,
+    }),
+    proc(1010, 1000, {
+      executable: '/bin/sh',
+      command: 'sh -c concurrently "vite" "node api.js"',
+    }),
+    proc(1020, 1010, {
+      executable: '/usr/local/bin/node',
+      command:
+        'node /Users/me/projects/web-app/node_modules/.bin/concurrently "vite" "node api.js"',
+    }),
+    proc(1030, 1020, { executable: '/bin/sh', command: 'sh -c vite' }),
+    proc(1040, 1030, {
+      command: 'node /Users/me/projects/web-app/node_modules/vite/bin/vite.js',
+      rssKb: 700,
+    }),
+    proc(1050, 1020, { executable: '/bin/sh', command: 'sh -c node api.js' }),
+    proc(1060, 1050, { command: 'node api.js', rssKb: 300 }),
+  );
+  const cwdRows = [950, 1000, 1010, 1020, 1030, 1040, 1050, 1060].map((pid) => [
+    pid,
+    PROJECT,
+  ]);
+
+  const result = snapshot({
+    listeners: [listener(1040, 5173), listener(1060, 3000)],
+    processes,
+    cwds: new Map(cwdRows),
+    projectInfos: VITE_PROJECTS,
+  });
+
+  assert.deepEqual(result.ignored, []);
+  assert.equal(result.services.length, 1);
+  const service = result.services[0];
+  assert.equal(service.rootPid, 1000);
+  assert.deepEqual(service.pids, [1000, 1010, 1020, 1030, 1040, 1050, 1060]);
+  assert.deepEqual(service.ports, [3000, 5173]);
+  assert.equal(service.primaryPort, 3000);
+  assert.equal(service.command, 'npm run dev');
+  assert.equal(service.executable, '/usr/local/bin/npm');
+  assert.equal(service.cwd, PROJECT);
+  assert.equal(service.framework, 'vite');
+  assert.equal(service.confidence, 'high');
+  assert.equal(service.memoryKb, 1600);
+});
+
+test('a shared pm2-like daemon does not merge or signal unrelated project services', () => {
+  const PROJECT_A = '/Users/me/projects/alpha';
+  const PROJECT_B = '/Users/me/projects/beta';
+  const processes = withDsh(
+    shell(200, 1),
+    proc(1200, 200, {
+      executable: '/usr/local/bin/node',
+      command: 'node /Users/me/.pm2/pm2-daemon.js',
+      rssKb: 900,
+    }),
+    proc(1300, 1200, {
+      command: 'node /Users/me/projects/alpha/node_modules/vite/bin/vite.js',
+      rssKb: 400,
+    }),
+    proc(1310, 1200, { command: 'node server.js', rssKb: 200 }),
+  );
+
+  const result = snapshot({
+    listeners: [listener(1300, 5173), listener(1310, 8080)],
+    processes,
+    cwds: new Map([
+      [200, '/Users/me'],
+      [1200, '/Users/me/.pm2'],
+      [1300, PROJECT_A],
+      [1310, PROJECT_B],
+    ]),
+    projectInfos: new Map([
+      [PROJECT_A, { name: 'alpha', framework: 'vite' }],
+      [PROJECT_B, { name: 'beta', framework: 'next' }],
+    ]),
+  });
+
+  assert.deepEqual(result.ignored, []);
+  assert.deepEqual(
+    result.services.map((service) => service.rootPid),
+    [1300, 1310],
+  );
+  const alpha = serviceByRoot(result, 1300);
+  assert.deepEqual(alpha.pids, [1300]);
+  assert.equal(alpha.cwd, PROJECT_A);
+  assert.equal(alpha.projectName, 'alpha');
+  assert.equal(alpha.framework, 'vite');
+  assert.equal(alpha.confidence, 'high');
+  assert.equal(alpha.url, 'http://localhost:5173');
+
+  const beta = serviceByRoot(result, 1310);
+  assert.deepEqual(beta.pids, [1310]);
+  assert.equal(beta.cwd, PROJECT_B);
+  assert.equal(beta.projectName, 'beta');
+  assert.equal(beta.framework, 'next');
+  assert.equal(beta.confidence, 'medium');
+  assert.equal(beta.url, 'http://localhost:8080');
+
+  for (const service of result.services) {
+    assert.equal(service.pids.includes(1200), false);
+  }
+});
+
+test('descendants that do not share the service cwd are left out of pids and memory', () => {
+  const OTHER = '/Users/me/projects/beta';
+  const processes = withDsh(
+    shell(200, 1),
+    proc(1400, 200, { command: 'node app.js', rssKb: 100 }),
+    proc(1410, 1400, {
+      command: 'node /Users/me/projects/web-app/node_modules/vite/bin/vite.js',
+      rssKb: 200,
+    }),
+    proc(1420, 1400, {
+      command: 'node /Users/me/projects/beta/server.js',
+      rssKb: 300,
+    }),
+  );
+
+  const result = snapshot({
+    listeners: [listener(1410, 5173)],
+    processes,
+    cwds: new Map([
+      [200, PROJECT],
+      [1400, PROJECT],
+      [1410, PROJECT],
+      [1420, OTHER],
+    ]),
+    projectInfos: VITE_PROJECTS,
+  });
+
+  assert.deepEqual(result.ignored, []);
+  assert.equal(result.services.length, 1);
+  const service = result.services[0];
+  assert.equal(service.rootPid, 1400);
+  assert.deepEqual(service.pids, [1400, 1410]);
+  assert.equal(service.memoryKb, 300);
+  assert.equal(service.framework, 'vite');
+  assert.equal(service.pids.includes(1420), false);
+});
+
 test('protects the current DSH pid and its ancestor chain instead of every descendant', () => {
   const current = snapshot({
     listeners: [listener(CURRENT_PID, 49238, { command: 'DeepSeek Harness' })],

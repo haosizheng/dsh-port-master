@@ -267,6 +267,31 @@ function commandMentionsDir(command, dir) {
   return false;
 }
 
+const TERMINAL_APP_NAMES = new Set([
+  'terminal',
+  'iterm',
+  'iterm2',
+  'wezterm',
+  'alacritty',
+  'kitty',
+  'hyper',
+  'warp',
+  'ghostty',
+  'tabby',
+  'rio',
+]);
+
+function isGuiApplicationPath(value) {
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  if (!text) return false;
+  if (text.includes('.app/Contents/MacOS/')) return true;
+  if (isWithin(text, '/Applications') || isWithin(text, '/System/Applications')) {
+    return true;
+  }
+  return TERMINAL_APP_NAMES.has(baseNameOf(text).toLowerCase());
+}
+
 function looksLikeDshAppPath(value) {
   if (typeof value !== 'string') return false;
   const text = value.trim();
@@ -594,15 +619,6 @@ export function buildServiceSnapshot(input = {}) {
     return false;
   }
 
-  function isPackageManagerRecord(record) {
-    if (!record) return false;
-    const names = [baseNameOf(record.executable).toLowerCase()];
-    for (const token of tokensOf(record.command)) {
-      names.push(baseNameOf(token).toLowerCase());
-    }
-    return names.some((name) => PACKAGE_MANAGER_TOKENS.has(name));
-  }
-
   // DSH's own runtime/helpers are never part of a user's service tree. Other
   // descendants stay in the tree so the group protection checks can protect
   // the whole service.
@@ -613,22 +629,64 @@ export function buildServiceSnapshot(input = {}) {
     return false;
   }
 
-  // Root climbing only stops at structural boundaries: PID 1, DSH itself, and
-  // shells. Shells spawned by a package manager (`npm -> sh -c vite`) are
-  // script wrappers inside the service, not user shells. Everything else
-  // stays in the group and is judged by the protection checks below, so a
-  // configured/DB/system ancestor protects the whole service instead of
-  // silently becoming a candidate root.
+  const listenerContextsByAncestor = new Map();
+  const boundaryMemo = new Map();
+  const boundaryVisiting = new Set();
+
+  // Root climbing stops at PID 1, DSH itself, GUI/terminal applications, and
+  // real shells. A non-interactive `-c` shell wrapper belongs to the
+  // surrounding service when its parent is itself a service process. This is
+  // recursive: nested wrappers (npm -> sh -c concurrently -> node concurrently
+  // -> sh -c vite) are traversed at any depth, while a top-level shell below
+  // DSH or a terminal remains a boundary.
   function isBoundary(record) {
     if (!record) return true;
-    if (record.pid <= 1) return true;
-    if (isDshPid(record.pid) || hasDshPathSignal(record)) return true;
-    if (isShellRecord(record)) {
+    if (boundaryMemo.has(record.pid)) return boundaryMemo.get(record.pid);
+    if (boundaryVisiting.has(record.pid)) return true; // parent-cycle guard
+    boundaryVisiting.add(record.pid);
+
+    let boundary;
+    if (record.pid <= 1) boundary = true;
+    else if (isDshPid(record.pid) || hasDshPathSignal(record)) boundary = true;
+    else if (isGuiApplicationPath(record.executable)) boundary = true;
+    else if (isShellRecord(record)) {
       const parent = byPid.get(record.ppid);
-      if (isCommandShell(record) && isPackageManagerRecord(parent)) return false;
-      return true;
+      boundary = !(isCommandShell(record) && parent && !isBoundary(parent));
+    } else {
+      boundary = false;
+    }
+
+    boundaryVisiting.delete(record.pid);
+    boundaryMemo.set(record.pid, boundary);
+    return boundary;
+  }
+
+  function effectiveCwd(pid) {
+    let cursor = byPid.get(pid);
+    const seen = new Set();
+    while (cursor && !seen.has(cursor.pid)) {
+      seen.add(cursor.pid);
+      const cwd = normalizePath(cwdOf(cursor.pid));
+      if (cwd) return cwd;
+      cursor = byPid.get(cursor.ppid);
+    }
+    return null;
+  }
+
+  function hasPackageScriptAncestor(pid) {
+    let cursor = byPid.get(pid);
+    const seen = new Set();
+    while (cursor && !seen.has(cursor.pid)) {
+      seen.add(cursor.pid);
+      if (packageManagerDevScript(cursor.command)) return true;
+      cursor = byPid.get(cursor.ppid);
     }
     return false;
+  }
+
+  function spansDifferentListenerCwds(pid) {
+    const contexts = listenerContextsByAncestor.get(pid);
+    return Boolean(contexts && contexts.size > 1);
   }
 
   function findRootPid(startPid) {
@@ -641,6 +699,16 @@ export function buildServiceSnapshot(input = {}) {
       const parent = byPid.get(ppid);
       if (!parent) break;
       if (isBoundary(parent)) break;
+      // A shared non-shell ancestor can own separate project services (pm2-like
+      // daemons). Never merge listeners with different project cwds through it.
+      // A package-manager dev script above is one command and may span its
+      // script's branches (e.g. concurrently across sub-projects).
+      if (
+        spansDifferentListenerCwds(parent.pid) &&
+        !hasPackageScriptAncestor(parent.pid)
+      ) {
+        break;
+      }
       root = ppid;
       seen.add(ppid);
       cursor = parent;
@@ -695,6 +763,7 @@ export function buildServiceSnapshot(input = {}) {
 
   const pendingIgnored = [];
   const groups = new Map();
+  const listenerEntries = [];
 
   for (const raw of listeners) {
     if (!raw || typeof raw !== 'object') continue;
@@ -709,21 +778,41 @@ export function buildServiceSnapshot(input = {}) {
       continue;
     }
 
-    const listener = {
+    listenerEntries.push({
       pid,
-      port,
-      host: typeof raw.host === 'string' ? raw.host.trim() : '',
-      command: typeof raw.command === 'string' ? raw.command : '',
-      user: typeof raw.user === 'string' ? raw.user : '',
-    };
+      listener: {
+        pid,
+        port,
+        host: typeof raw.host === 'string' ? raw.host.trim() : '',
+        command: typeof raw.command === 'string' ? raw.command : '',
+        user: typeof raw.user === 'string' ? raw.user : '',
+      },
+    });
+  }
 
-    const rootPid = findRootPid(pid);
+  // Listener project cwds by ancestor: lets root climbing notice a shared
+  // non-shell ancestor (pm2-like daemon) that spans different projects.
+  for (const entry of listenerEntries) {
+    const context = effectiveCwd(entry.pid);
+    if (context === null) continue;
+    for (const ancestorPid of [entry.pid, ...ancestorChain(entry.pid, processes)]) {
+      let contexts = listenerContextsByAncestor.get(ancestorPid);
+      if (!contexts) {
+        contexts = new Set();
+        listenerContextsByAncestor.set(ancestorPid, contexts);
+      }
+      contexts.add(context);
+    }
+  }
+
+  for (const entry of listenerEntries) {
+    const rootPid = findRootPid(entry.pid);
     let group = groups.get(rootPid);
     if (!group) {
       group = [];
       groups.set(rootPid, group);
     }
-    group.push(listener);
+    group.push(entry.listener);
   }
 
   const services = [];
@@ -896,6 +985,27 @@ export function buildServiceSnapshot(input = {}) {
       continue;
     }
 
+    // --- Only same-service descendants are signalled. The listener ancestry
+    // path always belongs to the service; any other descendant must share the
+    // service's project cwd (nearest known cwd) to count as the same tree.
+    const pathPids = new Set([rootPid]);
+    for (const listener of groupListeners) {
+      pathPids.add(listener.pid);
+      if (listener.pid === rootPid) continue;
+      for (const ancestorPid of ancestorChain(listener.pid, processes)) {
+        if (ancestorPid === rootPid) break;
+        pathPids.add(ancestorPid);
+      }
+    }
+    const includedPids = groupPids.filter((pid) => {
+      if (pathPids.has(pid)) return true;
+      const context = effectiveCwd(pid);
+      return context === null || context === cwd;
+    });
+    const includedRecords = includedPids
+      .map((pid) => byPid.get(pid))
+      .filter(Boolean);
+
     // --- Project name and framework evidence.
     let projectName = '';
     let projectFramework = null;
@@ -916,7 +1026,7 @@ export function buildServiceSnapshot(input = {}) {
 
     const evidenceOrder = [];
     for (const listener of orderedListeners) evidenceOrder.push(listener.pid);
-    evidenceOrder.push(rootPid, ...groupPids);
+    evidenceOrder.push(rootPid, ...includedPids);
     const seenEvidencePids = new Set();
 
     let commandFramework = null;
@@ -936,7 +1046,7 @@ export function buildServiceSnapshot(input = {}) {
       }
     }
 
-    const hasRuntime = records.some((record) => isRuntimeRecord(record));
+    const hasRuntime = includedRecords.some((record) => isRuntimeRecord(record));
     const scriptEvidence = Boolean(packageScript && hasRuntime);
     if (!commandFramework && !projectFramework && !scriptEvidence) {
       addIgnoredGroup(ignored, groupListeners, 'other', 'no-dev-evidence');
@@ -961,7 +1071,7 @@ export function buildServiceSnapshot(input = {}) {
 
     let memoryKb = 0;
     const counted = new Set();
-    for (const pid of groupPids) {
+    for (const pid of includedPids) {
       if (counted.has(pid)) continue;
       counted.add(pid);
       const record = byPid.get(pid);
@@ -984,7 +1094,7 @@ export function buildServiceSnapshot(input = {}) {
     services.push({
       targetId: serviceTargetId({ rootPid, startedAt, ports }),
       rootPid,
-      pids: groupPids,
+      pids: includedPids,
       cwd,
       projectName,
       framework,
