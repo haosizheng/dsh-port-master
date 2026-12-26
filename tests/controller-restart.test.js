@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { createController } from '../src/controller.js';
 import { recipeFromLaunch } from '../src/recipes.js';
+import { resolvePlainNode } from '../scripts/plain-node.mjs';
 
 const NOW = 1_700_000_000_000;
 const UID = 501;
@@ -16,7 +17,10 @@ const RUNTIME = Object.freeze({
   dshDirs: ['/Applications/DeepSeek Harness.app', '/Users/me/.dsh'],
   uid: UID,
 });
-const NODE = process.execPath;
+// Under Electron Node, process.execPath is inside DeepSeek Harness.app and is
+// correctly protected by the classifier. Fixtures use the ordinary Node on
+// PATH so recipe reconstruction stays testable under both runtimes.
+const NODE = resolvePlainNode();
 
 // --- temporary projects and a fake process world ---------------------------
 
