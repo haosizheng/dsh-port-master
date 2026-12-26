@@ -402,3 +402,92 @@ cleanup).
 - No real DSH profile install or installed-GUI verification was performed in
   this round either; those remain pending explicit user approval and are not
   claimed.
+
+## Retention fix after third re-review (2026-12-26)
+
+Scope: one Important finding from the re-review of the residual fix round
+(the two original residual findings were confirmed addressed). Fix commit
+`de9ffe8` (`fix: retain records across snapshots while known owned ports are
+held`) on `feature/port-master-v1`, on top of `f4bc891`. Only
+`src/controller.js`, `tests/controller-restart.test.js` and this record
+changed; no client, recipe, manifest, locale, profile or install changes.
+
+### Finding → fix → regression coverage
+
+Finding: the new port-only `cancelStart` verification returned `still-running`,
+but `buildPublicSnapshot` immediately called `reconcileManaged`. In the real
+fallback the signalled root has emitted `exit`, so `record.exited` is true;
+`reconcileManaged` detached retained records with no live tracked PID, and
+`recordTreeHasLivePid` checked only known PIDs, not known owned ports. The
+record was therefore lost while building the very snapshot reported as
+unresolved, `activeRecipeIds` stopped hiding its recipe, the recipe could
+reappear in `recent`, and later cleanup could not find the record. Existing
+port-only tests masked this because the fake control removed the root without
+emitting the child's exit event.
+
+Fix (`src/controller.js`):
+- Added `knownRecordPorts(record)` (known observed listener ports on
+  identity-verified tree members, `actualPort`, and `launch.requestedPort`) and
+  `knownOwnedPortStillHeld(record, state)` (true when the fresh scan still has
+  a listener on any of those ports; conservative `true` for a malformed/missing
+  listener list). `knownManagedTree` now reuses `knownRecordPorts`.
+- `reconcileManaged` now keeps a retained exited/error record attached when
+  either an identity-verified tracked PID is still alive **or** a known owned
+  port is still held in the current scan. Only when a fresh scan shows both the
+  verified tracked tree gone and the known owned ports free does it clear
+  retention and detach. Retained records stay in `managedByRecipe`, so
+  `activeRecipeIds` keeps their recipe hidden across snapshots and later
+  `cancelStart`/`dispose` can still find them.
+- This is strictly more conservative retention; healthy `stopService`,
+  healthy `cancelStart`, `disposeUnlocked` and verified-success
+  `markManagedGone` detach rules are unchanged and still proof-gated.
+
+Tests updated (`tests/controller-restart.test.js`, count unchanged at 302):
+- Added `exitFakeChild(child, code)` helper that sets `exitCode`, emits real
+  `exit` then `close` (so `record.exited`/`record.closed` become true and the
+  child handle is no longer live).
+- “cancelStart fallback verification detects a surviving tracked descendant
+  after the scanner recovers”: the fake root now emits exit/close during
+  termination; asserts no recent promotion, a second `getSnapshot()` still
+  keeps the recipe hidden (durable retention while the tracked descendant
+  lives), then healthy `cancelStart` kills `5001` and the recipe returns to
+  recents. Removed the stale `starting` assertion (an exited root is no longer
+  listed as starting).
+- “... detects a still-held known owned port ...”: root emits exit/close;
+  unrelated `6000` holds `4100`; asserts no recent promotion in the mutation
+  snapshot and in a second `getSnapshot()`, `starting` is empty, then after
+  releasing `4100` a healthy `cancelStart` succeeds and promotes the recipe.
+- “... detects a late listener on the requested launch port ...”: root emits
+  exit/close; untracked `5002` holds requested `4100`; asserts no recent
+  promotion in the mutation snapshot and a second `getSnapshot()`, `starting`
+  empty, then after releasing `5002` a healthy `cancelStart` succeeds and the
+  recipe returns to recents.
+- Observed red before the fix: both port-only tests failed (`recent`
+  contained the recipe because the exited record was detached during the
+  mutation snapshot); after the fix all three pass.
+
+### Observed results on `de9ffe8` (macOS / darwin)
+
+| Runtime | Exact command | Observed |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **302 tests, 302 pass, 0 fail, 0 skipped**, exit 0, 4787.8 ms (includes real macOS e2e test) |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **302 tests, 302 pass, 0 fail, 0 skipped**, exit 0, 4177.5 ms |
+| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3980 ms, ports 57711/57712, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3947 ms, ports 57779/57780, same clean cleanup |
+| PATH Node 20.18.3 | `node --check client.js`, `node --check src/controller.js`, `git diff --check` | all exit 0 |
+
+### Residual behavior notes (retention round)
+
+- A retained exited record stays attached and its recipe hidden for as long as
+  a known owned listener port is held in the latest healthy scan. Once a later
+  scan proves the tracked tree gone and owned ports free, reconciliation
+  releases retention; an explicit healthy `cancelStart`/`dispose` can also
+  finish cleanup and mark it gone. No healthy stop/cancel/verified-success
+  path was weakened.
+- Because retention is port-based, an unrelated process holding the
+  requested/observed port keeps the recipe hidden until that port is free
+  (conservative, same as the verification check). Verified cleanup by a
+  healthy cancel/dispose still removes the record even if the unrelated holder
+  is merely ignored once owned ports are free.
+- No real DSH profile install or installed-GUI verification was performed in
+  this round; those remain pending explicit user approval and are not claimed.
