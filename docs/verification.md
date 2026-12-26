@@ -466,6 +466,14 @@ Tests updated (`tests/controller-restart.test.js`, count unchanged at 302):
   contained the recipe because the exited record was detached during the
   mutation snapshot); after the fix all three pass.
 
+Re-run on the docs commit after `86d3bbd` (only this record added): Node 20
+`npm test` **302/302 pass**, 4585.1 ms; Electron Node 24 full suite
+**302/302 pass**, 4038.0 ms; `node scripts/e2e-smoke.mjs` PASS, 3890 ms
+(ports 58528/58529, `disposed=true fixturesGone=true portsFree=true
+forcedKills=0`); Electron smoke PASS, 3870 ms (ports 58574/58575, same clean
+cleanup); `node --check client.js`, `node --check src/controller.js` and
+`git diff --check HEAD~2..HEAD` exit 0.
+
 ### Observed results on `de9ffe8` (macOS / darwin)
 
 | Runtime | Exact command | Observed |
