@@ -348,3 +348,50 @@ port-fallback, occupant-survival or dispose cleanup.
   installation, authenticated route dispatch, visible sidebar entry, live
   light/dark themes and real keyboard/focus behavior remain **unverified and
   are not claimed**. They require explicit user approval before any install.
+
+## Residual fix round after scoped re-review (2026-12-26)
+
+Scope: the user authorized one additional small fix round for the two residual
+findings in the scoped re-review of the final fix wave. Fix commit `9adf771`
+(`fix: guard fallback force escalation and cancel verification`) on
+`feature/port-master-v1`, on top of `62c19fc`. Only `src/controller.js`,
+`tests/controller-restart.test.js` and this verification record changed; fixes
+1, 2, 3 and 5 from the prior wave are untouched, and no install/profile changes
+were made.
+
+### Residual findings → fixes → regression coverage
+
+| Re-review finding | Fix | Added regression tests (`tests/controller-restart.test.js`) |
+| --- | --- | --- |
+| 1. Dispose fallback could force-escalate numeric remaining PIDs without rechecking the child handle; a direct child that exits and has its PID reused during the grace period could be SIGKILLed as a stranger. | `terminateManagedRecords` still only SIGTERM→grace→force, but in the scanner-failure fallback the force step now uses `fallbackForcePids(records, remaining)`: it recomputes `liveManagedChildPid` right before escalation and targets only PIDs still proven by a live direct child handle. A numeric `remaining` entry whose child handle has exited (or whose PID was recycled) is dropped; no force call is made for it. The normal scanner-healthy path is unchanged. | “dispose fallback never force-signals a direct child pid recycled during the grace period”: managed root `5000` plus tracked descendant `5001`; during the first grace the root emits exit and PID `5000` is reused by `/usr/bin/unrelated`; asserts only one control call (`[5000]`, force false), no force call, recycled `5000` untouched, `5001` not blind-signalled, recipe hidden while the tracked descendant survives, and a later healthy `dispose()` stops only `5001` while the recycled stranger survives. |
+| 2. `cancelStart` after a failed pre-kill scan computed verification from a null `beforeState`; if the post-kill scan recovered it saw no survivors, marked the record gone and could return success/promote the recipe while tracked descendants survived. | `cancelStartUnlocked` now branches on `termination.beforeState`: healthy path unchanged; fallback path verifies against `knownManagedTree(records)` built from each record's last identity-verified `knownTree` (same `startedAt` matching; a recycled PID with a different start is not a survivor, unknown identity is conservative), cached `knownPorts` (recorded in `trackOwnedTree` from listeners on identity-verified tracked PIDs), `actualPort`, and the launch's `requestedPort`. `pidsStillPresent` and `portsStillListening` run on that data; if anything survives or a known owned port is still held it returns `ok:false, code:'still-running'` and never calls `markManagedGone`, so the record stays attached, recipe stays hidden/not promoted and later cleanup can finish. | (a) “cancelStart fallback verification detects a surviving tracked descendant after the scanner recovers”: timed-out start with tracked descendant `5001`; pre-kill scan rejects, fallback terminates root `5000`, scan recovers for verification; asserts `ok:false`, `still-running`, `stillRunning:true`, `5001` alive, recipe not in recent, starting record still tracked; a later healthy `cancelStart` stops `5001` and succeeds. (b) “... detects a still-held known owned port ...”: ready managed service on `4100`; fallback stops root, scanner recovers with an unrelated process `6000` listening on `4100`; asserts `ok:false`/`still-running`, `6000` untouched, recipe hidden; after releasing `4100`, healthy `cancelStart` succeeds and promotes the recipe. (c) “... detects a late listener on the requested launch port ...”: timed-out start; an untracked descendant `5002` begins listening on the requested port `4100` after the timeout; fallback stops the root, scanner recovers; asserts `ok:false`/`still-running`, `5002` not signalled blind, recipe hidden, record still tracked. |
+
+Test count: **298 → 302 (+4)**, all in `tests/controller-restart.test.js`.
+The prior wave's fixes 1, 2, 3 and 5 and their tests are unchanged and still
+pass.
+
+### Observed results on `9adf771` (macOS / darwin)
+
+| Runtime | Exact command | Observed |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **302 tests, 302 pass, 0 fail, 0 skipped**, exit 0, 4671.2 ms (includes real macOS e2e test) |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **302 tests, 302 pass, 0 fail, 0 skipped**, exit 0, 3834.5 ms |
+| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `Port Master macOS e2e smoke: PASS`, 4019 ms, ephemeral ports 64114/64115, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| PATH Node 20.18.3 | `node --check client.js`, `node --check src/controller.js`, `git diff --check` | all exit 0 |
+
+### Residual behavior notes
+
+- The fallback still only signals PIDs whose identity is proven without a
+  fresh scan (live direct child handles during kill/escalation; identity-match
+  verification after the scanner recovers). It deliberately does not signal
+  unverified descendants or a recycled numeric PID; `cancelStart` now reports
+  `still-running`/`stop-unconfirmed` instead of claiming cleanup when the
+  tracked tree or known owned ports cannot be verified gone.
+- `dispose` remains best-effort when the scanner is down (it cannot terminate
+  unverified descendants); records with tracked descendants stay attached.
+- The known-ports check is conservative: if an unrelated process currently
+  holds the launch's requested/observed port, cancellation reports
+  `still-running` rather than claiming the port was released.
+- No real DSH profile install or installed-GUI verification was performed in
+  this round either; those remain pending explicit user approval and are not
+  claimed.
