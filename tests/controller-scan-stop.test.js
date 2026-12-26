@@ -1,6 +1,6 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,7 +10,14 @@ import { RecipeStoreError, createRecipeStore } from '../src/recipe-store.js';
 import { recipeFromLaunch } from '../src/recipes.js';
 
 const NOW = 1_700_000_000_000;
-const PROJECT = '/Users/me/projects/shop';
+// Task 6 refines recent.canRestart with real cwd/executable availability, so
+// the fixture project must exist on disk rather than be an invented path.
+const FIXTURE_ROOT = await mkdtemp(path.join(os.tmpdir(), 'port-master-controller-'));
+after(() => rm(FIXTURE_ROOT, { recursive: true, force: true }));
+const PROJECT = path.join(FIXTURE_ROOT, 'shop');
+const OTHER_PROJECT = path.join(FIXTURE_ROOT, 'other');
+await mkdir(PROJECT);
+await mkdir(OTHER_PROJECT);
 const UID = 501;
 const ROOT_PID = 4200;
 const CHILD_PID = 4300;
@@ -1108,7 +1115,7 @@ test('recent recipes are sorted by last use and capped by recentLimit', async ()
 test('a recent recipe is hidden while the same external service is running', async () => {
   const hidden = savedRecipe({ now: NOW - 5000 });
   const other = savedRecipe({
-    cwd: '/Users/me/projects/other',
+    cwd: OTHER_PROJECT,
     argv: ['python3', '-m', 'http.server', '8000'],
     port: 8000,
     projectName: 'other',

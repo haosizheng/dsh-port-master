@@ -1,5 +1,5 @@
 // Serialized service controller: fresh snapshot, read-only port check,
-// confirmed stop and restart recipe memory.
+// confirmed stop, restart recipe memory and managed child lifecycle.
 //
 // Every public operation (including snapshots) runs through one promise queue.
 // A stop acts only on the allow-list produced by a fresh classification: the
@@ -7,16 +7,29 @@
 // Recipes are captured before termination and persisted only after a fresh
 // rescan proves that every old target PID is gone and no old port is listening.
 //
-// Task 6 extends this module with restart/readiness/starting/cancelStart/
-// dispose. No spawn or restart code lives here yet.
+// Managed children are spawned without a shell, observed through fresh scans
+// until a listener appears in their own process tree, and always cleaned up
+// through the injected PID-only process control.
 
+import { spawn as nodeSpawn } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { access as fsAccess, stat as fsStat } from 'node:fs/promises';
+import path from 'node:path';
 import { basename as posixBasename, posix as pathPosix } from 'node:path';
 
 import { buildServiceSnapshot } from './classify.js';
-import { isPortFree as defaultIsPortFree } from './ports.js';
+import {
+  applyPortOverride,
+  choosePort,
+  isPortFree as defaultIsPortFree,
+} from './ports.js';
 import { createProcessControl } from './process-control.js';
 import { readProjectInfo } from './project.js';
-import { inferRecipeFromService, redactArgv } from './recipes.js';
+import {
+  inferRecipeFromService,
+  isSensitiveArgv,
+  redactArgv,
+} from './recipes.js';
 
 const DEFAULT_CONFIG = Object.freeze({
   stopGraceMs: 4000,
@@ -30,6 +43,10 @@ const DEFAULT_CONFIG = Object.freeze({
 
 const UNNAMED_PROJECT = '未命名本地服务';
 const REDACTED = '***';
+const MAX_LOG_TAIL_BYTES = 16 * 1024;
+const START_POLL_INTERVAL_MS = 100;
+const ANSI_ESCAPE_RE =
+  /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[()][A-Za-z0-9]|[@-Z\\-_])|\u009b[0-?]*[ -/]*[@-~]/g;
 
 const STORE_ERROR_CODES = new Set([
   'recipe-store-corrupt',
@@ -289,6 +306,77 @@ function normalizeRestartReason(reason) {
   return RESTART_REASONS.has(reason) ? reason : 'ambiguous-command';
 }
 
+function stripAnsi(text) {
+  return text.replace(ANSI_ESCAPE_RE, '');
+}
+
+function utf8Tail(text, maxBytes = MAX_LOG_TAIL_BYTES) {
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= maxBytes) return text;
+  let start = buffer.length - maxBytes;
+  // A tail starts at a UTF-8 code point boundary, never in the middle of a
+  // multi-byte character that would become U+FFFD.
+  while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) start += 1;
+  return buffer.subarray(start).toString('utf8');
+}
+
+function cloneRecipe(recipe) {
+  if (!recipe || typeof recipe !== 'object') return recipe;
+  return {
+    ...recipe,
+    argv: Array.isArray(recipe.argv) ? recipe.argv.slice() : recipe.argv,
+  };
+}
+
+function projectNameForRecipe(recipe) {
+  const name =
+    typeof recipe.projectName === 'string' && recipe.projectName.trim().length > 0
+      ? recipe.projectName
+      : null;
+  if (name) return name;
+  if (typeof recipe.cwd === 'string' && recipe.cwd.length > 0) {
+    const base = posixBasename(recipe.cwd);
+    if (base && base !== '.' && base !== '/') return base;
+  }
+  return UNNAMED_PROJECT;
+}
+
+function validateRecipeShape(recipe) {
+  if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)) {
+    return { ok: false, reason: 'invalid-recipe' };
+  }
+  if (
+    typeof recipe.id !== 'string' ||
+    recipe.id.length === 0 ||
+    typeof recipe.cwd !== 'string' ||
+    recipe.cwd.length === 0 ||
+    recipe.cwd.includes('\0') ||
+    !path.isAbsolute(recipe.cwd) ||
+    !Array.isArray(recipe.argv) ||
+    recipe.argv.length === 0 ||
+    recipe.argv.length > 512 ||
+    recipe.argv.some(
+      (item) =>
+        typeof item !== 'string' ||
+        item.length > 16_384 ||
+        item.includes('\0'),
+    ) ||
+    recipe.argv[0].length === 0 ||
+    !isValidPort(recipe.port) ||
+    typeof recipe.lastUsedAt !== 'number' ||
+    !Number.isFinite(recipe.lastUsedAt) ||
+    (recipe.framework !== null &&
+      recipe.framework !== undefined &&
+      typeof recipe.framework !== 'string')
+  ) {
+    return { ok: false, reason: 'invalid-recipe' };
+  }
+  if (isSensitiveArgv(recipe.argv)) {
+    return { ok: false, reason: 'sensitive-argv' };
+  }
+  return { ok: true };
+}
+
 function coerceCwds(value) {
   if (value instanceof Map) return value;
   const map = new Map();
@@ -508,8 +596,12 @@ function compareRecentRecipes(a, b) {
  * @param {(cwd:string) => Promise<{name?:string,framework?:string|null}>} [deps.projectInfo]
  * @param {{terminatePids:Function}} [deps.processControl]
  * @param {{currentPid?:number,dshPorts?:number[],dshDirs?:string[],uid?:number}} [deps.runtime]
- * @param {(port:number) => Promise<boolean>} [deps.isPortFree] Reserved for
- *   Task 6's restart port choice; Task 5's checkPort is scan-only on purpose.
+ * @param {(port:number) => Promise<boolean>} [deps.isPortFree] Loopback probe
+ *   used only together with the fresh scan's blocked port set.
+ * @param {Function} [deps.spawn] node:child_process.spawn-compatible spawner.
+ *   Injected in tests; always called with an argv array and shell:false.
+ * @param {(ms:number) => Promise<void>|void} [deps.sleep] Readiness delay
+ *   paired with now(); injected in tests with a fake clock.
  * @param {{warn?:Function}} [deps.logger]
  */
 export function createController({
@@ -521,20 +613,61 @@ export function createController({
   processControl = createProcessControl(),
   runtime = {},
   isPortFree = defaultIsPortFree,
+  spawn = nodeSpawn,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   logger = console,
 } = {}) {
-  // Task 6 consumes isPortFree when choosing a restart port. Keeping it out of
-  // this task avoids any real socket probes while checking ports via scan.
-  void isPortFree;
-
   const config = normalizeConfig(rawConfig);
   const runtimeContext =
     runtime && typeof runtime === 'object' ? { ...runtime } : {};
   const dshDirectories = normalizeAbsoluteList(runtimeContext.dshDirs);
   const protectedCwdDirectories = normalizeAbsoluteList(config.protectedCwds);
+  const probePort = typeof isPortFree === 'function' ? isPortFree : defaultIsPortFree;
+  const spawnChild = typeof spawn === 'function' ? spawn : nodeSpawn;
+  const sleepFn = typeof sleep === 'function' ? sleep : (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms));
+  function waitFor(ms) {
+    // Promise-style sleep(ms) is the primary contract; callback-style
+    // sleep(callback, ms) (process-control convention) is accepted too.
+    if (sleepFn.length >= 2) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+        const fail = (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        };
+        try {
+          const result = sleepFn(finish, ms);
+          if (result && typeof result.then === 'function') {
+            result.then(finish, fail);
+          }
+        } catch (error) {
+          fail(error);
+        }
+      });
+    }
+    try {
+      const result = sleepFn(ms);
+      return result && typeof result.then === 'function'
+        ? result
+        : Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
 
   const projectInfoCache = new Map();
   let lastStoreWarningKey = null;
+  // One live record per recipe. Records leave these maps on child exit,
+  // verified cancel/stop, or dispose; recipes themselves stay in the store.
+  const managedByRecipe = new Map();
+  const managedByPid = new Map();
 
   let queue = Promise.resolve();
   function enqueue(task) {
@@ -735,10 +868,247 @@ export function createController({
     return { recipes: Array.isArray(listed) ? listed : [], warnings };
   }
 
+  function detachManaged(record) {
+    if (!record) return;
+    if (managedByRecipe.get(record.recipeId) === record) {
+      managedByRecipe.delete(record.recipeId);
+    }
+    if (record.pid && managedByPid.get(record.pid) === record) {
+      managedByPid.delete(record.pid);
+    }
+  }
+
+  function appendLog(record, chunk) {
+    let text;
+    if (typeof chunk === 'string') text = chunk;
+    else if (Buffer.isBuffer(chunk)) text = chunk.toString('utf8');
+    else if (chunk instanceof Uint8Array) text = Buffer.from(chunk).toString('utf8');
+    else if (chunk !== undefined && chunk !== null) text = String(chunk);
+    else return;
+    // Keep a tiny escape-sequence fringe so a split ANSI sequence can still
+    // be stripped; the public tail itself stays within 16 KiB.
+    record.rawTail = utf8Tail(
+      (record.rawTail ?? '') + text,
+      MAX_LOG_TAIL_BYTES + 128,
+    );
+    record.logTail = utf8Tail(stripAnsi(record.rawTail), MAX_LOG_TAIL_BYTES);
+  }
+
+  function attachOutputStream(record, stream) {
+    if (!stream || typeof stream.on !== 'function') return;
+    stream.on('data', (chunk) => {
+      try {
+        appendLog(record, chunk);
+      } catch {
+        // A malformed stream chunk must never break a restart or snapshot.
+      }
+    });
+    stream.on('error', () => {});
+  }
+
+  function bindChildEvents(record) {
+    const child = record.child;
+    if (!child || typeof child.on !== 'function') return;
+    const onExit = () => {
+      record.exited = true;
+      detachManaged(record);
+    };
+    const onError = () => {
+      record.error = true;
+      record.exited = true;
+      detachManaged(record);
+    };
+    child.on('exit', onExit);
+    child.on('close', onExit);
+    child.on('error', onError);
+  }
+
+  function ownedTreePids(record, state) {
+    const pids = new Set();
+    if (!record || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+      return pids;
+    }
+    pids.add(record.pid);
+    if (!state || !(state.byPid instanceof Map)) return pids;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const processRecord of state.byPid.values()) {
+        if (!processRecord) continue;
+        const pid = processRecord.pid;
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pids.has(pid)) continue;
+        if (pids.has(processRecord.ppid)) {
+          pids.add(pid);
+          changed = true;
+        }
+      }
+    }
+    return pids;
+  }
+
+  function findOwnedListenerPort(record, state) {
+    const tree = ownedTreePids(record, state);
+    const ports = new Set();
+    for (const entry of Array.isArray(state.listeners) ? state.listeners : []) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (!Number.isSafeInteger(entry.pid) || !tree.has(entry.pid)) continue;
+      if (!isValidPort(entry.port)) continue;
+      ports.add(entry.port);
+    }
+    if (ports.size === 0) return null;
+    const requested = record.launch ? record.launch.requestedPort : null;
+    if (isValidPort(requested) && ports.has(requested)) return requested;
+    return Math.min(...ports);
+  }
+
+  function managedRecordForService(service, state) {
+    if (!service || !Array.isArray(service.pids)) return null;
+    for (const record of managedByRecipe.values()) {
+      if (record.exited || record.error) continue;
+      const tree = ownedTreePids(record, state);
+      for (const pid of service.pids) {
+        if (tree.has(pid)) return record;
+      }
+    }
+    return null;
+  }
+
+  function reconcileManaged(state) {
+    const promoted = [];
+    for (const record of [...managedByRecipe.values()]) {
+      if (record.exited || record.error) {
+        detachManaged(record);
+        continue;
+      }
+      if (record.stage !== 'starting') continue;
+      const port = findOwnedListenerPort(record, state);
+      if (port === null) continue;
+      record.stage = 'ready';
+      record.actualPort = port;
+      record.readyAt = currentTime();
+      promoted.push(record);
+    }
+    return promoted;
+  }
+
+  async function updateRecipeAfterLaunch(record, actualPort, at) {
+    if (!record || !record.recipe || typeof record.recipe !== 'object') {
+      return false;
+    }
+    const updated = {
+      ...record.recipe,
+      argv: record.recipe.argv.slice(),
+      port: actualPort,
+      lastUsedAt: at,
+    };
+    record.recipe = updated;
+    if (!store || typeof store.upsert !== 'function') return false;
+    try {
+      await store.upsert(cloneRecipe(updated));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function collectBlockedPorts(state) {
+    const blocked = new Set();
+    for (const entry of Array.isArray(state.listeners) ? state.listeners : []) {
+      if (entry && isValidPort(entry.port)) blocked.add(entry.port);
+    }
+    for (const port of config.protectedPorts) {
+      if (isValidPort(port)) blocked.add(port);
+    }
+    for (const port of Array.isArray(runtimeContext.dshPorts) ? runtimeContext.dshPorts : []) {
+      if (isValidPort(port)) blocked.add(port);
+    }
+    // Ports below 1024 are always protected by classification.
+    for (let port = 1; port < 1024; port += 1) blocked.add(port);
+    return blocked;
+  }
+
+  function allCandidatesBlocked(originalPort, blocked) {
+    const span =
+      Number.isFinite(config.portSearchSpan) && config.portSearchSpan >= 0
+        ? Math.floor(config.portSearchSpan)
+        : 0;
+    const last = Math.min(65535, originalPort + span);
+    for (let candidate = originalPort; candidate <= last; candidate += 1) {
+      if (!blocked.has(candidate)) return false;
+    }
+    return true;
+  }
+
+  async function checkCwdAvailable(cwd) {
+    try {
+      const info = await fsStat(cwd);
+      if (!info.isDirectory()) return 'cwd-missing';
+    } catch (error) {
+      const code = error && error.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return 'cwd-missing';
+      return 'cwd-unreadable';
+    }
+    try {
+      await fsAccess(cwd, fsConstants.R_OK | fsConstants.X_OK);
+      return null;
+    } catch {
+      return 'cwd-unreadable';
+    }
+  }
+
+  async function checkExecutableAvailable(command, cwd, pathValue) {
+    const candidates = [];
+    if (command.includes('/')) {
+      candidates.push(path.resolve(cwd, command));
+    } else {
+      const searchPath =
+        typeof pathValue === 'string' && pathValue.length > 0
+          ? pathValue
+          : process.env.PATH ?? '';
+      for (const directory of searchPath.split(path.delimiter)) {
+        if (!directory) continue;
+        candidates.push(path.join(directory, command));
+      }
+    }
+    for (const candidate of candidates) {
+      try {
+        const info = await fsStat(candidate);
+        if (!info.isFile()) continue;
+        await fsAccess(candidate, fsConstants.X_OK);
+        return null;
+      } catch {
+        // Try the next PATH entry.
+      }
+    }
+    return 'executable-missing';
+  }
+
+  async function recipeRestartability(recipe, state) {
+    const shape = validateRecipeShape(recipe);
+    if (!shape.ok) return { canRestart: false, reason: shape.reason };
+    const cwdIssue = await checkCwdAvailable(recipe.cwd);
+    if (cwdIssue) return { canRestart: false, reason: cwdIssue };
+    const executableIssue = await checkExecutableAvailable(
+      recipe.argv[0],
+      recipe.cwd,
+      process.env.PATH,
+    );
+    if (executableIssue) return { canRestart: false, reason: executableIssue };
+    const blocked = collectBlockedPorts(state);
+    if (allCandidatesBlocked(recipe.port, blocked)) {
+      return { canRestart: false, reason: 'no-port-available' };
+    }
+    return { canRestart: true, reason: null };
+  }
+
   function activeRecipeIds(state) {
     const active = new Set();
+    // A managed recipe is active from spawn through ready and stays hidden
+    // from recents until its child exits or is stopped.
+    for (const recipeId of managedByRecipe.keys()) active.add(recipeId);
     for (const service of state.services) {
-      // Managed services (Task 6) will add their recipe id here directly.
+      // Managed services are matched by their Port Master-owned process tree.
+      if (managedRecordForService(service, state)) continue;
       // External services are matched by re-inferring their launch identity.
       const inferred = inferRecipeFromService(
         service,
@@ -750,7 +1120,7 @@ export function createController({
     return active;
   }
 
-  function toPublicService(service) {
+  function toPublicService(service, managedRecord) {
     return {
       targetId: service.targetId,
       projectName: service.projectName,
@@ -759,7 +1129,7 @@ export function createController({
       memoryMb: Math.max(0, Math.round((Number(service.memoryKb) || 0) / 1024)),
       startedAt: service.startedAt,
       framework: service.framework,
-      source: 'external',
+      source: managedRecord ? 'managed' : 'external',
       detail: {
         cwd: service.cwd,
         command: redactCommand(service.command),
@@ -767,26 +1137,26 @@ export function createController({
     };
   }
 
-  function toRecent(recipe) {
-    const name =
-      typeof recipe.projectName === 'string' && recipe.projectName.trim().length > 0
-        ? recipe.projectName
-        : (typeof recipe.cwd === 'string' && posixBasename(recipe.cwd)) ||
-          UNNAMED_PROJECT;
+  function toRecent(recipe, restartability) {
+    const availability = restartability ?? { canRestart: true, reason: null };
     return {
       recipeId: recipe.id,
-      projectName: name,
+      projectName: projectNameForRecipe(recipe),
       url: `http://localhost:${recipe.port}`,
       port: recipe.port,
       lastUsedAt: recipe.lastUsedAt,
-      canRestart: true,
-      reason: null,
+      canRestart: availability.canRestart,
+      reason: availability.reason,
     };
   }
 
   // Assemble the public snapshot from an already-fresh classification. Store
   // failures become warnings; they never hide the scan.
   async function buildPublicSnapshot(state) {
+    const promoted = reconcileManaged(state);
+    for (const record of promoted) {
+      await updateRecipeAfterLaunch(record, record.actualPort, currentTime());
+    }
     const { recipes, warnings } = await readRecipes();
     const active = activeRecipeIds(state);
     const sorted = recipes
@@ -806,14 +1176,34 @@ export function createController({
     for (const recipe of sorted) {
       if (recent.length >= config.recentLimit) break;
       if (active.has(recipe.id)) continue;
-      recent.push(toRecent(recipe));
+      let restartability;
+      try {
+        restartability = await recipeRestartability(recipe, state);
+      } catch {
+        restartability = { canRestart: false, reason: 'recipe-unavailable' };
+      }
+      recent.push(toRecent(recipe, restartability));
+    }
+
+    const starting = [];
+    for (const record of managedByRecipe.values()) {
+      if (record.exited || record.error || record.stage !== 'starting') continue;
+      starting.push({
+        recipeId: record.recipeId,
+        pid: record.pid,
+        projectName: projectNameForRecipe(record.recipe),
+        startedAt: record.startedAt,
+        logTail: record.logTail,
+      });
     }
 
     return {
       scannedAt: state.scannedAt,
-      services: state.services.map(toPublicService),
+      services: state.services.map((service) =>
+        toPublicService(service, managedRecordForService(service, state)),
+      ),
       recent,
-      starting: [],
+      starting,
       ignoredCount: state.ignored.length,
       warnings,
     };
@@ -882,9 +1272,12 @@ export function createController({
     };
   }
 
-  function captureRecipeBeforeStop(service, state, at) {
-    // Managed services are added in Task 6: their exact saved recipe is
-    // unchanged. Until then every actionable service was started externally.
+  function captureRecipeBeforeStop(service, state, at, managedRecord) {
+    // A managed service keeps the exact recipe that launched it; do not
+    // re-infer argv from a command line that may contain sensitive details.
+    if (managedRecord && managedRecord.recipe) {
+      return { ok: true, recipe: cloneRecipe(managedRecord.recipe) };
+    }
     const inferred = inferRecipeFromService(
       service,
       state.byPid.get(service.rootPid),
@@ -950,10 +1343,12 @@ export function createController({
 
     // Recipe candidate is computed before the first signal. It stays only in
     // memory until a fresh scan proves the target gone.
+    const managedRecord = managedRecordForService(service, state);
     const recipeCandidate = captureRecipeBeforeStop(
       service,
       state,
       currentTime(),
+      managedRecord,
     );
 
     let termination;
@@ -1027,6 +1422,13 @@ export function createController({
           'The service stopped, but an old port is still in use, so the stop could not be confirmed.',
         snapshot,
       };
+    }
+
+    // The fresh scan proved the managed tree is gone, so the recipe becomes
+    // a recent entry again (or is upserted below if saving later fails).
+    if (managedRecord) {
+      managedRecord.exited = true;
+      detachManaged(managedRecord);
     }
 
     // Verified stop. Persist the recipe now; a store failure never turns a
@@ -1151,6 +1553,545 @@ export function createController({
     return { ok: true, ...(snapshot ? { snapshot } : {}) };
   }
 
+  function controlConfirmed(result) {
+    return (
+      Boolean(result) &&
+      result.exited === true &&
+      (!Array.isArray(result.remaining) || result.remaining.length === 0)
+    );
+  }
+
+  function remainingFromControl(result, fallback) {
+    const raw = Array.isArray(result && result.remaining)
+      ? result.remaining.filter(
+          (pid) => Number.isSafeInteger(pid) && fallback.includes(pid),
+        )
+      : [];
+    if (raw.length > 0) return [...new Set(raw)];
+    if (result && result.exited === true) return [];
+    return fallback.slice();
+  }
+
+  function collectManagedPids(records, state) {
+    const pids = new Set();
+    for (const record of records) {
+      if (Number.isSafeInteger(record.pid) && record.pid > 0) {
+        pids.add(record.pid);
+      }
+      for (const pid of ownedTreePids(record, state)) {
+        if (Number.isSafeInteger(pid) && pid > 0) pids.add(pid);
+      }
+    }
+    return [...pids].sort((a, b) => a - b);
+  }
+
+  function managedListenerPorts(records, state) {
+    if (!state) return [];
+    const pids = new Set(collectManagedPids(records, state));
+    const ports = new Set();
+    for (const entry of Array.isArray(state.listeners) ? state.listeners : []) {
+      if (!entry || !Number.isSafeInteger(entry.pid) || !pids.has(entry.pid)) {
+        continue;
+      }
+      if (isValidPort(entry.port)) ports.add(entry.port);
+    }
+    return [...ports];
+  }
+
+  async function terminateManagedRecords(records) {
+    let beforeState = null;
+    try {
+      beforeState = await scanState();
+    } catch {
+      beforeState = null;
+    }
+    const pids = collectManagedPids(records, beforeState);
+    if (pids.length === 0) {
+      return { ok: true, confirmed: true, pids, beforeState, final: null };
+    }
+    if (!processControl || typeof processControl.terminatePids !== 'function') {
+      return { ok: false, code: 'stop-failed', pids, beforeState };
+    }
+    let first;
+    try {
+      first = await processControl.terminatePids(pids, {
+        force: false,
+        graceMs: config.stopGraceMs,
+      });
+    } catch {
+      return { ok: false, code: 'stop-failed', pids, beforeState };
+    }
+    let final = first;
+    if (!controlConfirmed(first)) {
+      const remaining = remainingFromControl(first, pids);
+      if (remaining.length > 0) {
+        try {
+          final = await processControl.terminatePids(remaining, {
+            force: true,
+            graceMs: config.stopGraceMs,
+          });
+        } catch {
+          return { ok: false, code: 'stop-failed', pids, beforeState, final: first };
+        }
+      }
+    }
+    return {
+      ok: true,
+      confirmed: controlConfirmed(final),
+      pids,
+      beforeState,
+      final,
+    };
+  }
+
+  function markManagedGone(records) {
+    for (const record of records) {
+      if (!record) continue;
+      record.exited = true;
+      detachManaged(record);
+    }
+  }
+
+  async function restartRecipeUnlocked(input) {
+    const request = input && typeof input === 'object' ? input : {};
+    const { recipeId } = request;
+    if (typeof recipeId !== 'string' || recipeId.length === 0) {
+      return {
+        ok: false,
+        code: 'invalid-recipe-id',
+        message: 'A recipe id is required.',
+      };
+    }
+    if (managedByRecipe.has(recipeId)) {
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'already-running',
+        message: 'This service is already running under Port Master.',
+        ...(snapshot ? { snapshot } : {}),
+      };
+    }
+
+    const { recipes, warnings } = await readRecipes();
+    if (warnings.length > 0) {
+      return {
+        ok: false,
+        code: 'recipe-unavailable',
+        message: 'Saved recipes are not available.',
+      };
+    }
+    const recipe = recipes.find(
+      (entry) => entry && typeof entry === 'object' && entry.id === recipeId,
+    );
+    if (!recipe) {
+      return {
+        ok: false,
+        code: 'recipe-not-found',
+        message: 'That saved recipe was not found.',
+      };
+    }
+    const shape = validateRecipeShape(recipe);
+    if (!shape.ok) {
+      return {
+        ok: false,
+        code: 'recipe-unavailable',
+        message: 'The saved launch recipe cannot be used.',
+      };
+    }
+    const cwdIssue = await checkCwdAvailable(recipe.cwd);
+    if (cwdIssue) {
+      return {
+        ok: false,
+        code: 'recipe-unavailable',
+        message: 'The project folder for this recipe is no longer available.',
+      };
+    }
+    const executableIssue = await checkExecutableAvailable(
+      recipe.argv[0],
+      recipe.cwd,
+      process.env.PATH,
+    );
+    if (executableIssue) {
+      return {
+        ok: false,
+        code: 'recipe-unavailable',
+        message: 'The program for this recipe is no longer available.',
+      };
+    }
+
+    let state;
+    try {
+      state = await scanState();
+    } catch (error) {
+      return {
+        ok: false,
+        ...publicError(
+          error,
+          'scan-failed',
+          'Port Master could not scan local services.',
+        ),
+      };
+    }
+    // Every observed listener port is blocked even when a loopback probe
+    // would report it free (for example beside a 0.0.0.0 wildcard listener).
+    const blockedPorts = collectBlockedPorts(state);
+    let targetPort;
+    try {
+      targetPort = await choosePort({
+        originalPort: recipe.port,
+        blockedPorts,
+        isFree: probePort,
+        span: config.portSearchSpan,
+      });
+    } catch {
+      targetPort = null;
+    }
+    if (!isValidPort(targetPort)) {
+      const snapshot = await buildPublicSnapshot(state);
+      return {
+        ok: false,
+        code: 'no-port-available',
+        message: 'No free port was found for this service.',
+        snapshot,
+      };
+    }
+
+    let launchArgv;
+    let launchEnv;
+    let strategy;
+    if (targetPort === recipe.port) {
+      launchArgv = recipe.argv.slice();
+      launchEnv = {};
+      strategy = 'unchanged';
+    } else {
+      try {
+        const override = applyPortOverride({
+          argv: recipe.argv,
+          framework: recipe.framework ?? null,
+          originalPort: recipe.port,
+          targetPort,
+        });
+        launchArgv = override.argv;
+        launchEnv = override.env;
+        strategy = override.strategy;
+      } catch {
+        return {
+          ok: false,
+          code: 'recipe-unavailable',
+          message: 'The saved launch recipe cannot be used.',
+        };
+      }
+    }
+
+    const spawnOptions = {
+      cwd: recipe.cwd,
+      env: { ...process.env, ...launchEnv },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+    };
+    let child;
+    try {
+      child = spawnChild(launchArgv[0], launchArgv.slice(1), spawnOptions);
+    } catch {
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'launch-failed',
+        message: 'The service could not be started.',
+        logTail: '',
+        ...(snapshot ? { snapshot } : {}),
+      };
+    }
+    if (!child || typeof child !== 'object') {
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'launch-failed',
+        message: 'The service could not be started.',
+        logTail: '',
+        ...(snapshot ? { snapshot } : {}),
+      };
+    }
+
+    const initialPid = Number(child.pid);
+    const record = {
+      recipeId,
+      recipe: cloneRecipe(recipe),
+      child,
+      pid:
+        Number.isSafeInteger(initialPid) && initialPid > 0 ? initialPid : null,
+      startedAt: currentTime(),
+      stage: 'starting',
+      logTail: '',
+      rawTail: '',
+      exited: false,
+      error: false,
+      actualPort: null,
+      launch: {
+        requestedPort: targetPort,
+        argv: launchArgv.slice(),
+        env: { ...launchEnv },
+        strategy,
+      },
+    };
+    attachOutputStream(record, child.stdout);
+    attachOutputStream(record, child.stderr);
+    bindChildEvents(record);
+
+    // Node reports spawn errors and very early output asynchronously. Give
+    // those events one turn to arrive before polling starts, including a PID
+    // that Node only assigns on the next tick.
+    await new Promise((resolve) => setImmediate(resolve));
+    const latePid = Number(child.pid);
+    if (
+      record.pid === null &&
+      Number.isSafeInteger(latePid) &&
+      latePid > 0
+    ) {
+      record.pid = latePid;
+    }
+    if (record.error || record.exited || record.pid === null) {
+      detachManaged(record);
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'launch-failed',
+        message: 'The service could not be started.',
+        logTail: record.logTail,
+        ...(snapshot ? { snapshot } : {}),
+      };
+    }
+    managedByRecipe.set(recipeId, record);
+    managedByPid.set(record.pid, record);
+
+    const asyncSpawnFailure = async () => {
+      detachManaged(record);
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'launch-failed',
+        message: 'The service could not be started.',
+        logTail: record.logTail,
+        ...(snapshot ? { snapshot } : {}),
+      };
+    };
+    const earlyExitFailure = async (knownState) => {
+      detachManaged(record);
+      let snapshot = null;
+      if (knownState) {
+        try {
+          snapshot = await buildPublicSnapshot(knownState);
+        } catch {
+          snapshot = null;
+        }
+      }
+      if (!snapshot) snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'launch-failed',
+        message: 'The service exited before it was ready.',
+        logTail: record.logTail,
+        ...(snapshot ? { snapshot } : {}),
+      };
+    };
+
+    const deadline = record.startedAt + config.startTimeoutMs;
+    const maxPolls = Math.max(
+      1,
+      Math.ceil(config.startTimeoutMs / START_POLL_INTERVAL_MS) + 1,
+    );
+    let polls = 0;
+    let lastState = null;
+    let actualPort = null;
+    while (true) {
+      if (record.error) return asyncSpawnFailure();
+      if (record.exited) return earlyExitFailure(lastState);
+      let scanned;
+      try {
+        scanned = await scanState();
+      } catch (error) {
+        return {
+          ok: false,
+          ...publicError(
+            error,
+            'scan-failed',
+            'Port Master could not scan local services.',
+          ),
+          stillRunning: true,
+          logTail: record.logTail,
+        };
+      }
+      lastState = scanned;
+      if (record.error) return asyncSpawnFailure();
+      if (record.exited) return earlyExitFailure(scanned);
+      const port = findOwnedListenerPort(record, scanned);
+      if (port !== null) {
+        actualPort = port;
+        break;
+      }
+      const moment = currentTime();
+      if (moment >= deadline || polls >= maxPolls) {
+        const snapshot = await buildPublicSnapshot(scanned);
+        return {
+          ok: false,
+          code: 'startup-timeout',
+          message:
+            'The service is still starting, but no listening port has been detected yet.',
+          stillRunning: true,
+          logTail: record.logTail,
+          snapshot,
+        };
+      }
+      const delay = Math.max(
+        1,
+        Math.min(START_POLL_INTERVAL_MS, deadline - moment),
+      );
+      try {
+        await waitFor(delay);
+      } catch {
+        const snapshot = await buildPublicSnapshot(scanned);
+        return {
+          ok: false,
+          code: 'startup-timeout',
+          message:
+            'The service is still starting, but no listening port has been detected yet.',
+          stillRunning: true,
+          logTail: record.logTail,
+          snapshot,
+        };
+      }
+      polls += 1;
+    }
+
+    record.stage = 'ready';
+    record.actualPort = actualPort;
+    record.readyAt = currentTime();
+    const recipeSaved = await updateRecipeAfterLaunch(
+      record,
+      actualPort,
+      record.readyAt,
+    );
+    const snapshot = await buildPublicSnapshot(lastState);
+    const internalService = lastState.services.find(
+      (service) => managedRecordForService(service, lastState) === record,
+    );
+    const service = internalService
+      ? toPublicService(internalService, record)
+      : undefined;
+    return {
+      ok: true,
+      ...(service ? { service } : {}),
+      snapshot,
+      requestedPort: targetPort,
+      actualPort,
+      recipeSaved,
+    };
+  }
+
+  async function cancelStartUnlocked(input) {
+    const request = input && typeof input === 'object' ? input : {};
+    const { recipeId } = request;
+    if (typeof recipeId !== 'string' || recipeId.length === 0) {
+      return {
+        ok: false,
+        code: 'invalid-recipe-id',
+        message: 'A recipe id is required.',
+      };
+    }
+    const record = managedByRecipe.get(recipeId);
+    if (!record) {
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: 'not-running',
+        message: 'This saved service is not running under Port Master.',
+        ...(snapshot ? { snapshot } : {}),
+      };
+    }
+    const records = [record];
+    const termination = await terminateManagedRecords(records);
+    if (!termination.ok) {
+      const snapshot = await bestEffortPublicSnapshot();
+      return {
+        ok: false,
+        code: termination.code,
+        message: 'Port Master could not stop the starting service.',
+        ...(snapshot ? { snapshot } : {}),
+      };
+    }
+    if (!termination.confirmed) {
+      const snapshot = await buildPublicSnapshot(
+        termination.beforeState ?? (await scanState()),
+      );
+      return {
+        ok: false,
+        code: 'still-running',
+        message: 'The service is still running after the stop request.',
+        stillRunning: true,
+        snapshot,
+      };
+    }
+
+    let afterState;
+    try {
+      afterState = await scanState();
+    } catch {
+      return {
+        ok: false,
+        code: 'stop-unconfirmed',
+        message: 'The stop could not be verified with a fresh scan.',
+      };
+    }
+    const beforeByPid = termination.beforeState
+      ? termination.beforeState.byPid
+      : new Map();
+    const remainingPids = pidsStillPresent(
+      beforeByPid,
+      afterState.byPid,
+      termination.pids,
+    );
+    const oldPorts = managedListenerPorts(records, termination.beforeState);
+    const portStillHeld = portsStillListening(oldPorts, afterState.listeners);
+    if (remainingPids.length > 0 || portStillHeld) {
+      const snapshot = await buildPublicSnapshot(afterState);
+      return {
+        ok: false,
+        code: 'still-running',
+        message: 'The service is still running after the stop request.',
+        stillRunning: true,
+        snapshot,
+      };
+    }
+    markManagedGone(records);
+    const snapshot = await buildPublicSnapshot(afterState);
+    return { ok: true, snapshot };
+  }
+
+  async function disposeUnlocked() {
+    const records = [...managedByRecipe.values()];
+    if (records.length === 0) return;
+    const termination = await terminateManagedRecords(records);
+    if (!termination.ok) return;
+    if (termination.confirmed) {
+      markManagedGone(records);
+      return;
+    }
+    const survivors = new Set(
+      remainingFromControl(termination.final, termination.pids),
+    );
+    for (const record of records) {
+      const tree = ownedTreePids(record, termination.beforeState);
+      if (Number.isSafeInteger(record.pid) && record.pid > 0) {
+        tree.add(record.pid);
+      }
+      const stubborn = [...tree].filter((pid) => survivors.has(pid));
+      if (stubborn.length === 0) {
+        record.exited = true;
+        detachManaged(record);
+      }
+    }
+  }
+
   return {
     getSnapshot() {
       return enqueue(() => getSnapshotUnlocked());
@@ -1163,6 +2104,15 @@ export function createController({
     },
     forgetRecipe(input) {
       return enqueue(() => forgetRecipeUnlocked(input));
+    },
+    restartRecipe(input) {
+      return enqueue(() => restartRecipeUnlocked(input));
+    },
+    cancelStart(input) {
+      return enqueue(() => cancelStartUnlocked(input));
+    },
+    dispose() {
+      return enqueue(() => disposeUnlocked());
     },
   };
 }

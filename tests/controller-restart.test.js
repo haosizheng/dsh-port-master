@@ -1,0 +1,1268 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createController } from '../src/controller.js';
+import { recipeFromLaunch } from '../src/recipes.js';
+
+const NOW = 1_700_000_000_000;
+const UID = 501;
+const RUNTIME = Object.freeze({
+  currentPid: 900,
+  dshPorts: [49238],
+  dshDirs: ['/Applications/DeepSeek Harness.app', '/Users/me/.dsh'],
+  uid: UID,
+});
+const NODE = process.execPath;
+
+// --- temporary projects and a fake process world ---------------------------
+
+async function makeProject(t, name = 'demo') {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'port-master-restart-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, name);
+  await mkdir(project);
+  return { root, project };
+}
+
+function proc(pid, ppid, overrides = {}) {
+  return {
+    pid,
+    ppid,
+    pgid: pid,
+    uid: UID,
+    startedAt: NOW - 300_000 + pid,
+    rssKb: 4096,
+    command: `${NODE} server.js`,
+    executable: NODE,
+    ...overrides,
+  };
+}
+
+function listener(pid, port, overrides = {}) {
+  return {
+    pid,
+    port,
+    host: '127.0.0.1',
+    command: 'node',
+    user: 'me',
+    ...overrides,
+  };
+}
+
+function createWorld() {
+  const table = new Map();
+  const cwdMap = new Map();
+  const world = {
+    processes: table,
+    listeners: [],
+    cwds: cwdMap,
+    addProcess(record, cwd) {
+      table.set(record.pid, { ...record });
+      if (typeof cwd === 'string') cwdMap.set(record.pid, cwd);
+    },
+    addListener(entry) {
+      world.listeners.push({ ...entry });
+    },
+    removePids(pids) {
+      const removed = new Set();
+      for (const pid of pids) {
+        if (table.delete(pid)) removed.add(pid);
+        cwdMap.delete(pid);
+      }
+      world.listeners = world.listeners.filter((entry) => !removed.has(entry.pid));
+    },
+    scanner: {
+      async scan() {
+        return {
+          listeners: world.listeners.map((entry) => ({ ...entry })),
+          processes: [...table.values()].map((record) => ({ ...record })),
+          cwds: new Map(cwdMap),
+        };
+      },
+    },
+  };
+  return world;
+}
+
+function addService(world, {
+  pid,
+  ppid = 1,
+  cwd,
+  ports = [],
+  host = '127.0.0.1',
+  startedAt = NOW - 200_000 + pid,
+  command = `${NODE} server.js`,
+  executable = NODE,
+}) {
+  world.addProcess(
+    proc(pid, ppid, { startedAt, command, executable }),
+    cwd,
+  );
+  for (const port of ports) {
+    world.addListener(listener(pid, port, { host }));
+  }
+}
+
+function createFakeChild(pid) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.exitCode = null;
+  child.signalCode = null;
+  return child;
+}
+
+function createFakeSpawn(world, behavior = {}) {
+  const calls = [];
+  function spawn(command, args, options) {
+    const index = calls.length;
+    const call = {
+      command,
+      args: Array.isArray(args) ? [...args] : args,
+      options,
+    };
+    calls.push(call);
+    if (behavior.throwOnSpawn) throw behavior.throwOnSpawn;
+    const pid = behavior.pid ? behavior.pid(index) : 5000 + index;
+    const child = createFakeChild(pid);
+    call.child = child;
+    if (behavior.onSpawn) {
+      behavior.onSpawn({ child, pid, call, index, world });
+    }
+    return child;
+  }
+  spawn.calls = calls;
+  return spawn;
+}
+
+function createFakeControl(world, {
+  surviveTerm = [],
+  surviveForce = [],
+  onTerminate = null,
+  throwError = null,
+} = {}) {
+  const term = new Set(surviveTerm);
+  const forced = new Set(surviveForce);
+  const calls = [];
+  return {
+    calls,
+    async terminatePids(pids, options = {}) {
+      const list = Array.isArray(pids) ? [...pids] : pids;
+      calls.push({ pids: list, options: { ...options } });
+      if (onTerminate) await onTerminate({ pids: list, options });
+      if (throwError) throw throwError;
+      if (!Array.isArray(list) || list.some((pid) => !Number.isSafeInteger(pid) || pid <= 0)) {
+        throw new TypeError(`invalid pids: ${JSON.stringify(list)}`);
+      }
+      const force = options.force === true;
+      const survivors = force ? forced : term;
+      const removable = list.filter(
+        (pid) => world.processes.has(pid) && !survivors.has(pid),
+      );
+      world.removePids(removable);
+      const remaining = list.filter((pid) => world.processes.has(pid));
+      return { exited: remaining.length === 0, remaining };
+    },
+  };
+}
+
+function cloneRecipe(recipe) {
+  if (!recipe || typeof recipe !== 'object') return recipe;
+  return {
+    ...recipe,
+    argv: Array.isArray(recipe.argv) ? recipe.argv.slice() : recipe.argv,
+  };
+}
+
+function createFakeStore(seed = []) {
+  let items = seed.map(cloneRecipe);
+  const calls = { load: 0, upsert: [], remove: [] };
+  const store = {
+    calls,
+    get items() {
+      return items.map(cloneRecipe);
+    },
+    async load() {
+      calls.load += 1;
+      return items.map(cloneRecipe);
+    },
+    list() {
+      return items.map(cloneRecipe);
+    },
+    async upsert(recipe) {
+      calls.upsert.push(cloneRecipe(recipe));
+      const index = items.findIndex((entry) => entry.id === recipe.id);
+      const next = cloneRecipe(recipe);
+      if (index === -1) {
+        items.push(next);
+      } else {
+        items[index] = next;
+      }
+      return cloneRecipe(next);
+    },
+    async remove(id) {
+      calls.remove.push(id);
+      const before = items.length;
+      items = items.filter((entry) => entry.id !== id);
+      return items.length !== before;
+    },
+  };
+  return store;
+}
+
+function makeRecipe(project, {
+  argv = [NODE, 'server.js'],
+  port = 4100,
+  framework = null,
+  projectName = 'demo',
+  source = 'external',
+  now = NOW - 5000,
+} = {}) {
+  const result = recipeFromLaunch({
+    cwd: project,
+    projectName,
+    argv,
+    port,
+    framework,
+    source,
+    now,
+  });
+  assert.equal(result.ok, true, 'test recipe fixture must be valid');
+  return result.recipe;
+}
+
+function setup({
+  world = createWorld(),
+  store = createFakeStore(),
+  config = {},
+  spawnBehavior = {},
+  isPortFree = async () => true,
+  control,
+  scanner,
+  projectInfo,
+  sleep,
+} = {}) {
+  const clock = { now: NOW };
+  const probed = [];
+  const sleepCalls = [];
+  const fakeSleep = sleep ?? (async (ms) => {
+    sleepCalls.push(ms);
+    clock.now += ms;
+  });
+  const fakeIsPortFree = async (port) => {
+    probed.push(port);
+    return isPortFree(port);
+  };
+  const fakeControl = control ?? createFakeControl(world);
+  const fakeSpawn = createFakeSpawn(world, spawnBehavior);
+  const defaultProjectInfo = async (cwd) => ({
+    name: path.basename(cwd),
+    framework: 'vite',
+  });
+  const controller = createController({
+    scanner: scanner ?? world.scanner,
+    store,
+    config,
+    now: () => clock.now,
+    projectInfo: projectInfo ?? defaultProjectInfo,
+    processControl: fakeControl,
+    runtime: RUNTIME,
+    isPortFree: fakeIsPortFree,
+    spawn: fakeSpawn,
+    sleep: fakeSleep,
+    logger: { warn() {} },
+  });
+  return {
+    controller,
+    world,
+    store,
+    clock,
+    probed,
+    sleepCalls,
+    spawn: fakeSpawn,
+    control: fakeControl,
+  };
+}
+
+function managedSpawnBehavior(world, { pid = 5000, cwd, port, host = '127.0.0.1', listenerPid = pid, ppid = 1, extra } = {}) {
+  return {
+    pid: () => pid,
+    onSpawn({ child, pid: spawnedPid }) {
+      addService(world, {
+        pid: spawnedPid,
+        ppid,
+        cwd,
+        ports: port === undefined || port === null ? [] : [port],
+        host,
+        startedAt: NOW - 1000 + spawnedPid,
+      });
+      if (extra) extra({ child, spawnedPid });
+    },
+  };
+}
+
+// --- restart: port choice and launch ----------------------------------------
+
+test('restartRecipe launches the original argv on a free unblocked port and reports observed readiness', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller, spawn, probed } = setup({
+    world,
+    store,
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4100 }),
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.requestedPort, 4100);
+  assert.equal(result.actualPort, 4100);
+  assert.equal(result.service.source, 'managed');
+  assert.equal(result.service.url, 'http://localhost:4100');
+  assert.equal(spawn.calls.length, 1);
+  assert.equal(spawn.calls[0].command, NODE);
+  assert.deepEqual(spawn.calls[0].args, ['server.js']);
+  assert.equal(spawn.calls[0].options.cwd, project);
+  assert.equal(spawn.calls[0].options.shell, false);
+  assert.deepEqual(spawn.calls[0].options.stdio, ['ignore', 'pipe', 'pipe']);
+  assert.deepEqual(spawn.calls[0].options.env, { ...process.env });
+  assert.deepEqual(probed, [4100]);
+
+  assert.deepEqual(result.snapshot.starting, []);
+  assert.deepEqual(result.snapshot.recent, []);
+  assert.equal(result.snapshot.services.length, 1);
+  assert.equal(result.snapshot.services[0].source, 'managed');
+  assert.equal(result.snapshot.services[0].url, 'http://localhost:4100');
+
+  assert.equal(store.items.length, 1);
+  assert.equal(store.items[0].id, recipe.id);
+  assert.equal(store.items[0].port, 4100);
+  assert.ok(store.items[0].lastUsedAt > recipe.lastUsedAt);
+});
+
+test('restartRecipe on an occupied original port chooses a neighbour and applies the Vite argv override without touching the occupant', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, {
+    argv: [NODE, 'vite.js'],
+    framework: 'vite',
+    port: 4100,
+  });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4100] });
+  const store = createFakeStore([recipe]);
+  const { controller, spawn, probed, control } = setup({
+    world,
+    store,
+    isPortFree: async (port) => port === 4101,
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4101 }),
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.requestedPort, 4101);
+  assert.equal(result.actualPort, 4101);
+  assert.equal(result.service.source, 'managed');
+  assert.deepEqual(probed, [4101]);
+  assert.equal(spawn.calls.length, 1);
+  assert.equal(spawn.calls[0].command, NODE);
+  assert.deepEqual(spawn.calls[0].args, ['vite.js', '--port', '4101']);
+  assert.deepEqual(spawn.calls[0].options.env, { ...process.env });
+  assert.equal(world.processes.has(7000), true);
+  assert.equal(world.listeners.some((entry) => entry.pid === 7000 && entry.port === 4100), true);
+  assert.deepEqual(control.calls, []);
+  assert.equal(store.items[0].port, 4101);
+  assert.equal(store.items[0].id, recipe.id);
+  const managed = result.snapshot.services.find((service) => service.source === 'managed');
+  const external = result.snapshot.services.find((service) => service.source === 'external');
+  assert.equal(managed.url, 'http://localhost:4101');
+  assert.equal(external.url, 'http://localhost:4100');
+});
+
+test('restartRecipe skips a wildcard-held port even when the loopback isPortFree probe says it is free', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, {
+    argv: [NODE, 'vite.js'],
+    framework: 'vite',
+    port: 4100,
+  });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4100], host: '0.0.0.0' });
+  const store = createFakeStore([recipe]);
+  const { controller, spawn, probed } = setup({
+    world,
+    store,
+    // Deliberately wrong for a wildcard occupant: the fresh-scan listener
+    // list must still block 4100 so it is never chosen.
+    isPortFree: async () => true,
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4101 }),
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.requestedPort, 4101);
+  assert.equal(result.actualPort, 4101);
+  assert.equal(probed.includes(4100), false);
+  assert.equal(probed.includes(4101), true);
+  assert.deepEqual(spawn.calls[0].args, ['vite.js', '--port', '4101']);
+  assert.equal(world.processes.has(7000), true);
+});
+
+test('restartRecipe treats configured protected ports as blocked when choosing a launch port', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, {
+    argv: [NODE, 'custom-server.js'],
+    framework: null,
+    port: 4100,
+  });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller, spawn, probed } = setup({
+    world,
+    store,
+    config: { protectedPorts: [4100] },
+    isPortFree: async () => true,
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4101 }),
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.requestedPort, 4101);
+  assert.equal(result.actualPort, 4101);
+  assert.equal(probed.includes(4100), false);
+  assert.equal(spawn.calls[0].options.env.PORT, '4101');
+  assert.deepEqual(spawn.calls[0].args, ['custom-server.js']);
+});
+
+test('restartRecipe for an unknown framework leaves argv unchanged, overlays env.PORT, and stays starting until readiness times out', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, {
+    argv: [NODE, 'custom-server.js'],
+    framework: null,
+    port: 4100,
+  });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4100] });
+  const store = createFakeStore([recipe]);
+  const { controller, spawn, clock } = setup({
+    world,
+    store,
+    config: { startTimeoutMs: 500 },
+    isPortFree: async (port) => port === 4101,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn({ child }) {
+        // It ignores PORT and never opens a listener.
+        addService(world, { pid: 5000, cwd: project, ports: [] });
+        process.nextTick(() => {
+          child.stdout.emit('data', 'custom server: waiting for a fixed port\n');
+        });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'startup-timeout');
+  assert.equal(result.stillRunning, true);
+  assert.equal(result.logTail, 'custom server: waiting for a fixed port\n');
+  assert.equal(spawn.calls.length, 1);
+  assert.equal(spawn.calls[0].command, NODE);
+  assert.deepEqual(spawn.calls[0].args, ['custom-server.js']);
+  assert.equal(spawn.calls[0].options.env.PORT, '4101');
+  assert.equal(spawn.calls[0].options.env.PATH, process.env.PATH);
+  assert.equal(clock.now, NOW + 500);
+  assert.deepEqual(result.snapshot.starting, [
+    {
+      recipeId: recipe.id,
+      pid: 5000,
+      projectName: recipe.projectName,
+      startedAt: NOW,
+      logTail: 'custom server: waiting for a fixed port\n',
+    },
+  ]);
+  assert.deepEqual(result.snapshot.recent, []);
+  assert.deepEqual(
+    result.snapshot.services.map((service) => service.source),
+    ['external'],
+  );
+  assert.equal(store.items[0].port, 4100);
+});
+
+test('restartRecipe reports the actually observed fallback port, not the requested port', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, {
+    argv: [NODE, 'vite.js'],
+    framework: 'vite',
+    port: 4100,
+  });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4100] });
+  const store = createFakeStore([recipe]);
+  const { controller, spawn } = setup({
+    world,
+    store,
+    isPortFree: async (port) => port === 4101,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        // A race takes the requested 4101; the new Vite process falls back.
+        addService(world, { pid: 7100, cwd: other, ports: [4101] });
+        addService(world, { pid: 5000, cwd: project, ports: [4102] });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.requestedPort, 4101);
+  assert.equal(result.actualPort, 4102);
+  assert.deepEqual(spawn.calls[0].args, ['vite.js', '--port', '4101']);
+  assert.equal(result.service.url, 'http://localhost:4102');
+  assert.equal(result.service.ports.includes(4102), true);
+  assert.equal(result.service.ports.includes(4101), false);
+  assert.equal(store.items[0].port, 4102);
+  assert.equal(store.items[0].id, recipe.id);
+});
+
+test('restartRecipe accepts a listener owned by a descendant and promotes it to a managed snapshot', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, { pid: 5000, cwd: project, ports: [], startedAt: NOW - 1000 + 5000 });
+        addService(world, {
+          pid: 5001,
+          ppid: 5000,
+          cwd: project,
+          ports: [4100],
+          command: `${NODE} worker.js`,
+          startedAt: NOW - 1000 + 5001,
+        });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.actualPort, 4100);
+  assert.equal(result.service.source, 'managed');
+  assert.equal(result.service.url, 'http://localhost:4100');
+  assert.deepEqual(result.snapshot.starting, []);
+  assert.equal(result.snapshot.services.length, 1);
+  assert.equal(result.snapshot.services[0].source, 'managed');
+});
+
+test('restartRecipe never accepts the requested port from an unrelated listener', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller, clock } = setup({
+    world,
+    store,
+    config: { startTimeoutMs: 300 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, { pid: 5000, cwd: project, ports: [] });
+        addService(world, { pid: 6100, cwd: other, ports: [4100] });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'startup-timeout');
+  assert.equal(result.stillRunning, true);
+  assert.equal(result.actualPort, undefined);
+  assert.equal(clock.now, NOW + 300);
+  assert.equal(result.snapshot.starting.length, 1);
+  assert.equal(result.snapshot.starting[0].pid, 5000);
+  assert.equal(result.snapshot.services.some((service) => service.source === 'managed'), false);
+  assert.equal(result.snapshot.services.length, 1);
+  assert.equal(result.snapshot.services[0].source, 'external');
+  assert.equal(result.snapshot.services[0].url, 'http://localhost:4100');
+});
+
+test('restartRecipe reports all ports busy without spawning or killing the occupants', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, {
+    argv: [NODE, 'vite.js'],
+    framework: 'vite',
+    port: 4100,
+  });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4100, 4101, 4102] });
+  const store = createFakeStore([recipe]);
+  const { controller, spawn, control } = setup({
+    world,
+    store,
+    config: { portSearchSpan: 2 },
+    isPortFree: async () => true,
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'no-port-available');
+  assert.equal(typeof result.message, 'string');
+  assert.equal(spawn.calls.length, 0);
+  assert.deepEqual(control.calls, []);
+  assert.equal(world.processes.has(7000), true);
+  assert.equal(store.items[0].port, 4100);
+  assert.equal(store.calls.upsert.length, 0);
+  assert.equal(result.snapshot.recent[0].canRestart, false);
+  assert.equal(result.snapshot.recent[0].reason, 'no-port-available');
+});
+
+// --- failures and bounded logs ----------------------------------------------
+
+test('restartRecipe fails with a sanitized bounded log tail when the child exits early and persists nothing from the logs', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller, clock } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn({ child }) {
+        addService(world, { pid: 5000, cwd: project, ports: [] });
+        process.nextTick(() => {
+          child.stdout.emit('data', Buffer.from('BEGINMARK ' + 'x'.repeat(20_000) + 'TAILMARK'));
+          child.stdout.emit('data', '\u001b[31mred\u001b[0m');
+          child.stderr.emit('data', Buffer.from('\u001b[33mOops\u001b[0m\n'));
+          child.emit('exit', 1, null);
+        });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'launch-failed');
+  assert.equal(typeof result.message, 'string');
+  assert.equal(Buffer.byteLength(result.logTail, 'utf8') <= 16 * 1024, true);
+  assert.equal(result.logTail.includes('\u001b'), false);
+  assert.equal(result.logTail.includes('BEGINMARK'), false);
+  assert.equal(result.logTail.includes('TAILMARK'), true);
+  assert.equal(result.logTail.includes('red'), true);
+  assert.equal(result.logTail.includes('Oops'), true);
+  assert.equal(clock.now, NOW);
+  assert.deepEqual(result.snapshot.starting, []);
+  assert.equal(result.snapshot.services.some((service) => service.source === 'managed'), false);
+  assert.equal(result.snapshot.recent.length, 1);
+  assert.equal(result.snapshot.recent[0].recipeId, recipe.id);
+  assert.equal(result.snapshot.recent[0].canRestart, true);
+  assert.equal(result.snapshot.recent[0].reason, null);
+  assert.equal(JSON.stringify(store.items).includes('Oops'), false);
+  assert.equal(JSON.stringify(store.items).includes('logTail'), false);
+  assert.equal(store.calls.upsert.length, 0);
+});
+
+test('restartRecipe maps synchronous spawn failures to launch-failed without leaking raw error text', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      throwOnSpawn: new Error('spawn /secret/path/token failed'),
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'launch-failed');
+  assert.equal(result.message.includes('/secret'), false);
+  assert.equal(typeof result.logTail, 'string');
+  assert.equal(result.snapshot.starting.length, 0);
+  assert.equal(result.snapshot.services.length, 0);
+  assert.equal(result.snapshot.recent.length, 1);
+  assert.equal(store.items[0].port, 4100);
+  assert.equal(store.calls.upsert.length, 0);
+});
+
+test('restartRecipe treats an async child error before readiness as launch-failed and forgets the child', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn({ child }) {
+        addService(world, { pid: 5000, cwd: project, ports: [] });
+        process.nextTick(() => {
+          child.stderr.emit('data', 'cannot exec');
+          child.emit('error', new Error('raw /secret/path'));
+        });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'launch-failed');
+  assert.equal(result.message.includes('/secret'), false);
+  assert.equal(result.logTail.includes('cannot exec'), true);
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.starting, []);
+  assert.deepEqual(snapshot.services, []);
+  assert.equal(snapshot.recent.length, 1);
+});
+
+test('restartRecipe refuses a missing cwd, missing executable, missing recipe, and invalid input without spawning', async (t) => {
+  const { project } = await makeProject(t);
+  const world = createWorld();
+  const missingCwdRecipe = makeRecipe(path.join(project, 'gone'), { port: 4100 });
+  const missingExeRecipe = makeRecipe(project, {
+    argv: ['/definitely/not/here/port-master-server', 'serve'],
+    port: 4200,
+  });
+  const store = createFakeStore([missingCwdRecipe, missingExeRecipe]);
+  const { controller, spawn } = setup({ world, store });
+
+  const missingCwd = await controller.restartRecipe({ recipeId: missingCwdRecipe.id });
+  assert.equal(missingCwd.ok, false);
+  assert.equal(missingCwd.code, 'recipe-unavailable');
+
+  const missingExe = await controller.restartRecipe({ recipeId: missingExeRecipe.id });
+  assert.equal(missingExe.ok, false);
+  assert.equal(missingExe.code, 'recipe-unavailable');
+
+  const missing = await controller.restartRecipe({ recipeId: 'f'.repeat(24) });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'recipe-not-found');
+
+  for (const recipeId of [undefined, '', 42, {}]) {
+    const invalid = await controller.restartRecipe({ recipeId });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.code, 'invalid-recipe-id');
+  }
+  assert.equal(spawn.calls.length, 0);
+  assert.equal(store.calls.upsert.length, 0);
+
+  const unavailable = setup({
+    world: createWorld(),
+    store: null,
+  });
+  const noStore = await unavailable.controller.restartRecipe({ recipeId: 'a'.repeat(24) });
+  assert.equal(noStore.ok, false);
+  assert.equal(noStore.code, 'recipe-unavailable');
+  assert.equal(unavailable.spawn.calls.length, 0);
+});
+
+// --- starting lifecycle, promotion, cancel and dispose ----------------------
+
+test('getSnapshot promotes a timed-out starting record when its descendant listener appears, then removes it after exit', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller, spawn } = setup({
+    world,
+    store,
+    config: { startTimeoutMs: 200 },
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: null }),
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.code, 'startup-timeout');
+  assert.equal(timedOut.snapshot.starting.length, 1);
+  assert.equal(timedOut.snapshot.starting[0].pid, 5000);
+
+  addService(world, {
+    pid: 5001,
+    ppid: 5000,
+    cwd: project,
+    ports: [4105],
+    command: `${NODE} worker.js`,
+  });
+  const promoted = await controller.getSnapshot();
+
+  assert.deepEqual(promoted.starting, []);
+  assert.equal(promoted.services.length, 1);
+  assert.equal(promoted.services[0].source, 'managed');
+  assert.equal(promoted.services[0].url, 'http://localhost:4105');
+  assert.equal(promoted.services[0].ports.includes(4105), true);
+  assert.deepEqual(promoted.recent, []);
+  assert.equal(store.items[0].port, 4105);
+  assert.equal(store.items[0].id, recipe.id);
+
+  world.removePids([5000, 5001]);
+  spawn.calls[0].child.emit('exit', 0, null);
+  const afterExit = await controller.getSnapshot();
+  assert.deepEqual(afterExit.starting, []);
+  assert.deepEqual(afterExit.services, []);
+  assert.equal(afterExit.recent.length, 1);
+  assert.equal(afterExit.recent[0].recipeId, recipe.id);
+  assert.equal(afterExit.recent[0].url, 'http://localhost:4105');
+  assert.equal(afterExit.recent[0].canRestart, true);
+});
+
+test('getSnapshot removes a starting record when its child exits before readiness', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller, spawn } = setup({
+    world,
+    store,
+    config: { startTimeoutMs: 200 },
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: null }),
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.code, 'startup-timeout');
+  spawn.calls[0].child.emit('exit', 1, null);
+
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.starting, []);
+  assert.deepEqual(snapshot.services, []);
+  assert.equal(snapshot.recent.length, 1);
+  assert.equal(snapshot.recent[0].recipeId, recipe.id);
+});
+
+test('cancelStart stops only the managed process tree with SIGTERM, falls back to forced termination, and restores the recent entry', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4300] });
+  const store = createFakeStore([recipe]);
+  const control = createFakeControl(world, { surviveTerm: [5001] });
+  const { controller, clock } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 200, stopGraceMs: 777 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, { pid: 5000, cwd: project, ports: [], startedAt: NOW - 5000 });
+        addService(world, {
+          pid: 5001,
+          ppid: 5000,
+          cwd: project,
+          ports: [],
+          command: `${NODE} worker.js`,
+          startedAt: NOW - 4000,
+        });
+      },
+    },
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.code, 'startup-timeout');
+  const cancelled = await controller.cancelStart({ recipeId: recipe.id });
+
+  assert.equal(cancelled.ok, true);
+  assert.equal(control.calls.length, 2);
+  assert.deepEqual([...control.calls[0].pids].sort((a, b) => a - b), [5000, 5001]);
+  assert.deepEqual(control.calls[0].options, { force: false, graceMs: 777 });
+  assert.deepEqual(control.calls[1].pids, [5001]);
+  assert.deepEqual(control.calls[1].options, { force: true, graceMs: 777 });
+  assert.equal(control.calls.flatMap((call) => call.pids).includes(7000), false);
+  assert.equal(world.processes.has(7000), true);
+  assert.equal(world.listeners.some((entry) => entry.pid === 7000), true);
+  assert.deepEqual(cancelled.snapshot.starting, []);
+  assert.deepEqual(
+    cancelled.snapshot.services.map((service) => service.url),
+    ['http://localhost:4300'],
+  );
+  assert.equal(cancelled.snapshot.recent.length, 1);
+  assert.equal(cancelled.snapshot.recent[0].recipeId, recipe.id);
+  assert.equal(clock.now, NOW + 200);
+
+  const again = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(again.ok, false);
+  assert.equal(control.calls.length, 2);
+
+  const invalid = await controller.cancelStart({ recipeId: '' });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.code, 'invalid-recipe-id');
+});
+
+test('dispose terminates all and only managed process trees, waits for exit, is idempotent, and preserves recipes', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipeA = makeRecipe(project, { argv: [NODE, 'a.js'], port: 4100 });
+  const recipeB = makeRecipe(project, { argv: [NODE, 'b.js'], port: 4200 });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4300] });
+  const store = createFakeStore([recipeA, recipeB]);
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const control = createFakeControl(world, {
+    async onTerminate() {
+      await gate;
+    },
+  });
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 200, stopGraceMs: 888 },
+    spawnBehavior: {
+      pid: (index) => (index === 0 ? 5000 : 5010),
+      onSpawn({ pid }) {
+        addService(world, { pid, cwd: project, ports: pid === 5000 ? [4100] : [] });
+        if (pid === 5000) {
+          addService(world, {
+            pid: 5001,
+            ppid: 5000,
+            cwd: project,
+            ports: [],
+            command: `${NODE} worker.js`,
+          });
+        }
+      },
+    },
+  });
+
+  // recipeA is ready; recipeB times out still starting.
+  const first = await controller.restartRecipe({ recipeId: recipeA.id });
+  assert.equal(first.ok, true);
+  addService(world, {
+    pid: 5001,
+    ppid: 5000,
+    cwd: project,
+    ports: [],
+    command: `${NODE} worker.js`,
+  });
+  // Remove the artificial ready listener until dispose only sees process trees.
+  world.listeners = world.listeners.filter((entry) => entry.pid !== 5000);
+  const second = await controller.restartRecipe({ recipeId: recipeB.id });
+  assert.equal(second.code, 'startup-timeout');
+
+  let settled = false;
+  const disposing = controller.dispose().then(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, 'dispose must wait for termination');
+  release();
+  await disposing;
+  assert.equal(settled, true);
+
+  assert.equal(control.calls.length, 1);
+  assert.deepEqual([...control.calls[0].pids].sort((a, b) => a - b), [5000, 5001, 5010]);
+  assert.deepEqual(control.calls[0].options, { force: false, graceMs: 888 });
+  assert.equal(control.calls[0].pids.includes(7000), false);
+  assert.equal(world.processes.has(7000), true);
+  assert.equal(world.listeners.some((entry) => entry.pid === 7000 && entry.port === 4300), true);
+  assert.equal(world.processes.has(5000), false);
+  assert.equal(world.processes.has(5001), false);
+  assert.equal(world.processes.has(5010), false);
+
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.starting, []);
+  assert.deepEqual(
+    snapshot.services.map((service) => service.source),
+    ['external'],
+  );
+  assert.deepEqual(
+    snapshot.recent.map((row) => row.recipeId).sort(),
+    [recipeA.id, recipeB.id].sort(),
+  );
+
+  await controller.dispose();
+  assert.equal(control.calls.length, 1);
+});
+
+test('dispose falls back to a forced termination for stubborn managed pids', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const control = createFakeControl(world, { surviveTerm: [5000] });
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { stopGraceMs: 654 },
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4100 }),
+  });
+
+  const started = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(started.ok, true);
+  await controller.dispose();
+
+  assert.equal(control.calls.length, 2);
+  assert.deepEqual(control.calls[0].pids, [5000]);
+  assert.deepEqual(control.calls[0].options, { force: false, graceMs: 654 });
+  assert.deepEqual(control.calls[1].pids, [5000]);
+  assert.deepEqual(control.calls[1].options, { force: true, graceMs: 654 });
+  assert.equal(world.processes.has(5000), false);
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.services, []);
+  assert.equal(snapshot.recent.length, 1);
+});
+
+// --- serialization, managed stop and recents -------------------------------
+
+test('concurrent duplicate restartRecipe calls are serialized and the second sees already-running', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let releaseScan;
+  let markScanStarted;
+  const scanStarted = new Promise((resolve) => {
+    markScanStarted = resolve;
+  });
+  const scanGate = new Promise((resolve) => {
+    releaseScan = resolve;
+  });
+  let scans = 0;
+  const scanner = {
+    async scan() {
+      scans += 1;
+      if (scans === 1) {
+        markScanStarted();
+        await scanGate;
+      }
+      return world.scanner.scan();
+    },
+  };
+  const { controller, spawn } = setup({
+    world,
+    store,
+    scanner,
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4100 }),
+  });
+
+  const firstPromise = controller.restartRecipe({ recipeId: recipe.id });
+  await scanStarted;
+  const secondPromise = controller.restartRecipe({ recipeId: recipe.id });
+  releaseScan();
+  const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(second.code, 'already-running');
+  assert.equal(spawn.calls.length, 1);
+  assert.equal(store.calls.upsert.length, 1);
+
+  const third = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(third.ok, false);
+  assert.equal(third.code, 'already-running');
+  assert.equal(spawn.calls.length, 1);
+});
+
+test('stop, restart and managed stop preserve the saved recipe, retire the old target and publish the new managed target', async (t) => {
+  const { root } = await makeProject(t, 'shop');
+  const project = path.join(root, 'shop');
+  const world = createWorld();
+  const rootStartedAt = NOW - 50_000;
+  addService(world, {
+    pid: 4200,
+    cwd: project,
+    ports: [4100],
+    startedAt: rootStartedAt,
+    command: 'node server.js',
+    executable: '/usr/local/bin/node',
+  });
+  const store = createFakeStore();
+  const { controller, spawn, control } = setup({
+    world,
+    store,
+    config: { stopGraceMs: 999 },
+    projectInfo: async () => ({ name: 'shop', framework: 'vite' }),
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [4100],
+          startedAt: NOW - 1000 + 5000,
+          command: 'node server.js',
+          executable: '/usr/local/bin/node',
+        });
+      },
+    },
+  });
+  const { serviceTargetId } = await import('../src/identity.js');
+  const firstTargetId = serviceTargetId({
+    rootPid: 4200,
+    startedAt: rootStartedAt,
+    ports: [4100],
+  });
+
+  const stopped = await controller.stopService({ targetId: firstTargetId });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.restartSaved, true);
+  const recipeId = stopped.recipeId;
+  assert.equal(store.items.length, 1);
+  assert.deepEqual(store.items[0].argv, ['node', 'server.js']);
+
+  const restarted = await controller.restartRecipe({ recipeId });
+  assert.equal(restarted.ok, true);
+  assert.equal(restarted.requestedPort, 4100);
+  assert.equal(restarted.actualPort, 4100);
+  assert.equal(restarted.service.source, 'managed');
+  assert.equal(restarted.service.url, 'http://localhost:4100');
+  assert.equal(restarted.snapshot.recent.length, 0);
+  assert.equal(spawn.calls.length, 1);
+  assert.deepEqual(spawn.calls[0].args, ['server.js']);
+  assert.equal(store.items[0].id, recipeId);
+  assert.equal(store.items[0].port, 4100);
+  assert.ok(store.items[0].lastUsedAt >= NOW);
+
+  // The old page target is stale after the restart; only the managed target
+  // can be acted on, and it is a new target registry entry.
+  const stale = await controller.stopService({ targetId: firstTargetId });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.code, 'stale');
+
+  // Make re-inference impossible (sensitive flag), proving managed stop reuses
+  // the saved recipe instead of inferring a new one from the command line.
+  world.processes.get(5000).command = 'node server.js --token abcdefghijklmnopqrstuvwx123456';
+  const managedSnapshotBeforeStop = await controller.getSnapshot();
+  assert.equal(
+    managedSnapshotBeforeStop.services.some((service) => service.source === 'managed'),
+    true,
+  );
+
+  const managedStop = await controller.stopService({
+    targetId: restarted.service.targetId,
+  });
+  assert.equal(managedStop.ok, true);
+  assert.equal(managedStop.restartSaved, true);
+  assert.equal(managedStop.restartUnavailableReason, undefined);
+  assert.equal(managedStop.recipeId, recipeId);
+  assert.deepEqual(store.items[0].argv, ['node', 'server.js']);
+  assert.equal(store.items[0].port, 4100);
+  assert.equal(managedStop.snapshot.recent.length, 1);
+  assert.equal(managedStop.snapshot.recent[0].recipeId, recipeId);
+  assert.equal(managedStop.snapshot.services.length, 0);
+  const stopTargets = control.calls.map((call) => call.pids);
+  assert.equal(stopTargets.some((pids) => pids.includes(5000)), true);
+  assert.equal(stopTargets.some((pids) => pids.includes(4200)), true);
+});
+
+test('recent recipes expose honest canRestart reasons for missing, unreadable, invalid, and unavailable-port recipes', async (t) => {
+  const { root, project } = await makeProject(t);
+  const missingCwdRecipe = makeRecipe(path.join(project, 'gone'), {
+    argv: [NODE, 'gone.js'],
+    port: 4000,
+  });
+  const missingExeRecipe = makeRecipe(project, {
+    argv: ['/definitely/not/here/port-master-server', 'serve'],
+    port: 4001,
+  });
+  const busyRecipe = makeRecipe(project, {
+    argv: [NODE, 'vite.js'],
+    framework: 'vite',
+    port: 4100,
+  });
+  const alternativeRecipe = makeRecipe(project, {
+    argv: [NODE, 'vite2.js'],
+    framework: 'vite',
+    port: 4200,
+  });
+  const invalidRecipe = {
+    version: 1,
+    id: 'a'.repeat(24),
+    cwd: project,
+    projectName: 'invalid',
+    argv: [],
+    port: 4500,
+    framework: null,
+    source: 'external',
+    createdAt: NOW - 10_000,
+    lastUsedAt: NOW - 9000,
+  };
+  const unreadableDir = path.join(root, 'unreadable');
+  await mkdir(unreadableDir);
+  const unreadableRecipe = makeRecipe(unreadableDir, {
+    argv: [NODE, 'secret.js'],
+    port: 4600,
+  });
+  await chmod(unreadableDir, 0o000);
+  t.after(async () => {
+    await chmod(unreadableDir, 0o700).catch(() => {});
+  });
+
+  const world = createWorld();
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  // All candidates 4100..4102 are occupied or protected; 4200..4202 only the
+  // original is occupied, so 4201 is a usable alternative.
+  addService(world, { pid: 7100, cwd: other, ports: [4100, 4101, 4102, 4200] });
+  const store = createFakeStore([
+    missingCwdRecipe,
+    missingExeRecipe,
+    busyRecipe,
+    alternativeRecipe,
+    invalidRecipe,
+    unreadableRecipe,
+  ]);
+  const { controller } = setup({
+    world,
+    store,
+    config: { portSearchSpan: 2, recentLimit: 20 },
+  });
+
+  const snapshot = await controller.getSnapshot();
+  const byId = new Map(snapshot.recent.map((row) => [row.recipeId, row]));
+  assert.equal(byId.get(missingCwdRecipe.id).canRestart, false);
+  assert.equal(byId.get(missingCwdRecipe.id).reason, 'cwd-missing');
+  assert.equal(byId.get(unreadableRecipe.id).canRestart, false);
+  assert.equal(byId.get(unreadableRecipe.id).reason, 'cwd-unreadable');
+  assert.equal(byId.get(missingExeRecipe.id).canRestart, false);
+  assert.equal(byId.get(missingExeRecipe.id).reason, 'executable-missing');
+  assert.equal(byId.get(invalidRecipe.id).canRestart, false);
+  assert.equal(byId.get(invalidRecipe.id).reason, 'invalid-recipe');
+  assert.equal(byId.get(busyRecipe.id).canRestart, false);
+  assert.equal(byId.get(busyRecipe.id).reason, 'no-port-available');
+  assert.equal(byId.get(alternativeRecipe.id).canRestart, true);
+  assert.equal(byId.get(alternativeRecipe.id).reason, null);
+});
