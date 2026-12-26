@@ -141,6 +141,7 @@ test('manifest exports the client, locales, icon, and ships every runtime asset'
     'locale/zh.json',
     'icon.svg',
     'README.md',
+    'README.zh-CN.md',
     'LICENSE',
     ...listFiles('src'),
   ];
@@ -151,7 +152,7 @@ test('manifest exports the client, locales, icon, and ships every runtime asset'
       `package.json files should cover ${asset}`,
     );
   }
-  for (const requiredEntry of ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'README.md', 'LICENSE']) {
+  for (const requiredEntry of ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'README.md', 'README.zh-CN.md', 'LICENSE']) {
     assert.ok(pkg.files.includes(requiredEntry), `package.json files should include ${requiredEntry}`);
   }
   assert.ok(!pkg.files.some((entry) => /^(?:tests|docs|\.superpowers|scripts)(?:\/|$)/.test(entry)), 'package files should not ship tests, specs, or scripts');
@@ -480,59 +481,33 @@ test('locale metadata carries exact bilingual titles, short plain descriptions, 
   assert.ok(!exists('docs/DETAIL.md'), 'V1 should not ship a feature-image detail document');
 });
 
-test('README explains install, usage, safety, limits, configuration, data path, verification, and removal', () => {
-  assert.ok(exists('README.md'), 'README.md should exist');
-  const readme = read('README.md');
-  assert.ok(readme.length >= 2500, 'README should be substantive');
-  assert.match(readme, /端口管家/);
-  assert.match(readme, /^# .*端口管家/m);
-  assert.match(readme, /## 安装/);
-  assert.match(readme, /## 使用/);
-  assert.match(readme, /安全/);
-  assert.match(readme, /限制/);
-  assert.match(readme, /配置/);
-  assert.match(readme, /验证/);
-  assert.match(readme, /卸载|禁用/);
-  assert.match(readme, /插件/);
-  assert.match(readme, /本地目录|插件市场|已发布/);
-  assert.match(readme, /已按用户授权安装[\s\S]*真实 DSH 桌面主要流程实测已通过/, 'README should record the approved install and completed live DSH verification');
-  assert.match(readme, /storages\/port-master\/recipes\.json/);
-  for (const field of ['stopGraceMs', 'startTimeoutMs', 'recentLimit', 'portSearchSpan', 'protectedPorts', 'protectedProcesses', 'protectedCwds']) {
-    assert.ok(readme.includes(field), `README should document ${field}`);
+test('English and Chinese READMEs stay separate, cross-link, and cover install, usage, safety, limits, configuration, data path, verification, and removal', () => {
+  for (const file of ['README.md', 'README.zh-CN.md']) {
+    assert.ok(exists(file), `${file} should exist`);
   }
-  assert.ok(readme.includes('4000') && readme.includes('20000') && readme.includes('recentLimit') && readme.includes('20'), 'README should list real config defaults');
-  assert.match(readme, /port_master_scan/);
-  assert.match(readme, /port_master_check_port/);
-  assert.match(readme, /SIGTERM/);
-  assert.match(readme, /SIGKILL/);
-  assert.match(readme, /外部/);
-  assert.match(readme, /环境变量/);
-  assert.match(readme, /内存/);
-  assert.match(readme, /日志/);
-  assert.match(readme, /macOS/);
-  assert.match(readme, /AI|模型/);
-  assert.match(readme, /实际.*端口|端口.*实际/);
-  assert.doesNotMatch(readme, /\b(?:dataDir|recipesPath)\b/, 'README should not advertise test-only path overrides');
+  const english = read('README.md');
+  const chinese = read('README.zh-CN.md');
+  assert.ok(english.length >= 5000, 'English README should be substantive');
+  assert.ok(chinese.length >= 2500, 'Chinese README should be substantive');
 
-  // The installed plugin detail page renders this README. An English guide
-  // must come before the long Chinese reference so an English reader does
-  // not land in Chinese-only content.
-  const englishHeading = readme.indexOf('\n## English\n');
-  const chineseInstall = readme.indexOf('\n## 安装');
-  assert.ok(englishHeading !== -1, 'README should include an English user guide');
-  assert.ok(chineseInstall > englishHeading, 'English guide should precede the existing Chinese content');
-  const english = readme.slice(englishHeading, chineseInstall);
-  for (const heading of [
-    '### Overview',
-    '### Install and use',
-    '### Safety and limits',
-    '### Configuration',
-    '### Data and privacy',
-    '### Verification and removal',
-  ]) {
-    assert.ok(english.includes(heading), `English guide should include ${heading}`);
+  // Each language has its own README with a switch link at the top, and
+  // neither file embeds the other language's guide.
+  assert.match(english, /^# Port Master$/m, 'English README should have its own English title');
+  assert.match(english, /^English \| \[简体中文\]\(README\.zh-CN\.md\)$/m, 'English README should link to the Chinese README');
+  assert.match(chinese, /^# 端口管家（Port Master）$/m, 'Chinese README should have its own Chinese title');
+  assert.match(chinese, /^\[English\]\(README\.md\) \| 简体中文$/m, 'Chinese README should link to the English README');
+  assert.doesNotMatch(
+    english.replace(/^English \| \[简体中文\]\(README\.zh-CN\.md\)\n/m, ''),
+    /[\u3400-\u9fff]/u,
+    'English README should not embed Chinese guide text',
+  );
+  for (const heading of ['Overview', 'Install and use', 'Safety and limits', 'Configuration', 'Data and privacy', 'Verification and removal']) {
+    assert.ok(english.includes(`\n## ${heading}\n`), `English README should include ## ${heading}`);
+    assert.ok(!chinese.includes(`\n## ${heading}\n`), `Chinese README should not embed the English ${heading} section`);
   }
-  assert.ok(english.length >= 5000, 'English guide should be substantive');
+  assert.doesNotMatch(chinese, /\*\*Current status:\*\*/, 'Chinese README should carry its own status note, not the English one');
+
+  // English README content.
   assert.match(english, /macOS only/i);
   assert.match(english, /never ends a service you started another way without your confirmation/i);
   assert.match(english, /never stops unrelated services/i);
@@ -544,6 +519,7 @@ test('README explains install, usage, safety, limits, configuration, data path, 
   assert.match(english, /if arguments look like secrets, no start method is saved/i);
   assert.match(english, /logs stay in memory only/i);
   assert.match(english, /no model tool can stop, start, restart, or forget anything/i);
+  assert.match(english, /Installed and enabled in the current desktop profile with user authorization[\s\S]*verified live in the real DSH desktop/, 'English README should record the approved install and completed live DSH verification');
   assert.match(english, /storages\/port-master\/recipes\.json/);
   for (const field of [
     'stopGraceMs',
@@ -554,11 +530,40 @@ test('README explains install, usage, safety, limits, configuration, data path, 
     'protectedProcesses',
     'protectedCwds',
   ]) {
-    assert.ok(english.includes(field), `English guide should document ${field}`);
+    assert.ok(english.includes(field), `English README should document ${field}`);
   }
+  assert.ok(english.includes('4000') && english.includes('20000') && english.includes('recentLimit') && english.includes('20'), 'English README should list real config defaults');
+  assert.match(english, /port_master_scan/);
+  assert.match(english, /port_master_check_port/);
   assert.match(english, /SIGTERM/);
   assert.match(english, /SIGKILL/);
-  assert.match(readme, /^\*\*中文说明\*\*$/m, 'Chinese reference should be marked after the English guide');
+  assert.doesNotMatch(english, /\b(?:dataDir|recipesPath)\b/, 'English README should not advertise test-only path overrides');
+
+  // Chinese README content.
+  for (const heading of ['安装', '使用', '安全模型', '限制（V1）', '配置', '数据与隐私', '验证', '卸载与禁用']) {
+    assert.match(chinese, new RegExp(`^## ${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'), `Chinese README should include ## ${heading}`);
+  }
+  assert.match(chinese, /端口管家/);
+  assert.match(chinese, /插件/);
+  assert.match(chinese, /本地目录|插件市场/);
+  assert.match(chinese, /已按用户授权安装[\s\S]*真实 DSH 桌面主要流程实测已通过/, 'Chinese README should record the approved install and completed live DSH verification');
+  assert.match(chinese, /storages\/port-master\/recipes\.json/);
+  for (const field of ['stopGraceMs', 'startTimeoutMs', 'recentLimit', 'portSearchSpan', 'protectedPorts', 'protectedProcesses', 'protectedCwds']) {
+    assert.ok(chinese.includes(field), `Chinese README should document ${field}`);
+  }
+  assert.ok(chinese.includes('4000') && chinese.includes('20000') && chinese.includes('recentLimit') && chinese.includes('20'), 'Chinese README should list real config defaults');
+  assert.match(chinese, /port_master_scan/);
+  assert.match(chinese, /port_master_check_port/);
+  assert.match(chinese, /SIGTERM/);
+  assert.match(chinese, /SIGKILL/);
+  assert.match(chinese, /外部/);
+  assert.match(chinese, /环境变量/);
+  assert.match(chinese, /内存/);
+  assert.match(chinese, /日志/);
+  assert.match(chinese, /macOS/);
+  assert.match(chinese, /模型/);
+  assert.match(chinese, /实际.*端口|端口.*实际/);
+  assert.doesNotMatch(chinese, /\b(?:dataDir|recipesPath)\b/, 'Chinese README should not advertise test-only path overrides');
 });
 
 test('client.js parses as JavaScript and the docs directory has no detail document', () => {
