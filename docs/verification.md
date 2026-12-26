@@ -500,6 +500,51 @@ cleanup); `node --check client.js`, `node --check src/controller.js` and
 - No real DSH profile install or installed-GUI verification was performed in
   this round; those remain pending explicit user approval and are not claimed.
 
+## Post-review installation (user-approved) — GUI verification still pending
+
+After the residual re-review passed with no open code findings, the user
+explicitly authorized installing the local bundle into the current desktop
+profile and performing real UI verification. The host `plugin_manager`
+`install_bundle` action was called with this workspace as the target:
+
+- Result: `stage: "enable"`, `enabled: true`, `changed: true`,
+  `application: "applied"`, `bundle: "dsh-port-master"`, version `0.1.0`,
+  `warnings: []`.
+- `plugin_manager list_bundles` shows `dsh-port-master` as `official: false`,
+  `availability: "profile"`, `version: "0.1.0"`, `enabled: true`,
+  `installed: true`, `source: "link:/Users/shibi/Documents/cursor-test/dsh-port-master"`,
+  with row `port-master`.
+- The profile link is
+  `~/.dsh/profiles/desktop/node_modules/dsh-port-master` → this checkout.
+- `cordis_inspect` Host `Tool.listTools` on the running installation lists
+  both `port_master_scan` and `port_master_check_port`.
+- The prompt section registered by the bundle was observed active in the next
+  session step (the bilingual instruction to check an intended development
+  port and let the user decide conflicts in 端口管家).
+- Historical earlier statements in this record that no install was performed
+  describe those earlier rounds only. This section supersedes them for the
+  current profile state.
+
+### Real GUI checks not yet completed
+
+- Opening the runtime URL in a separate browser reached DSH's authenticated
+  "Connect to this Host" screen. No credential/token was guessed, searched
+  for, or bypassed; that browser space was closed.
+- Computer Use access to the running DeepSeek Harness window was requested,
+  but the approval prompt timed out without a user response. Per the tool's
+  rules it was not retried without the user's renewed permission. No
+  screenshot or accessibility-based GUI inspection was obtained.
+- Therefore the following remain **not verified**: plugin manager display
+  title/description/icon, sidebar entry, visible page/top clearance, light and
+  dark themes, zh/en locale rendering, modal focus/escape behavior, real
+  authenticated route dispatch from the page, actual stop/restart buttons in
+  the installed UI, and the UI/UX review. Static contracts and pure-function
+  tests do not substitute for these.
+- The bundle is installed and active in the current desktop profile. Automated
+  testing and the real process-level macOS e2e do not depend on the pending
+  permission prompt; the live UI checks remain open for the next user turn
+  once desktop access is allowed.
+
 ## Persistent unresolved-state fix after fourth re-review (2026-12-26)
 
 Scope: one Important retry-path finding from the scoped re-review of the

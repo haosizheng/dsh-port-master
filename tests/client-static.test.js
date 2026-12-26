@@ -468,7 +468,7 @@ test('README explains install, usage, safety, limits, configuration, data path, 
   assert.match(readme, /卸载|禁用/);
   assert.match(readme, /插件/);
   assert.match(readme, /本地目录|插件市场|已发布/);
-  assert.match(readme, /尚未.*安装|未.*安装到.*profile|由你.*确认/, 'README should say installation is left for user approval');
+  assert.match(readme, /已按用户授权安装[\s\S]*图形界面验收尚未完成/, 'README should record the approved install while keeping GUI verification explicitly pending');
   assert.match(readme, /storages\/port-master\/recipes\.json/);
   for (const field of ['stopGraceMs', 'startTimeoutMs', 'recentLimit', 'portSearchSpan', 'protectedPorts', 'protectedProcesses', 'protectedCwds']) {
     assert.ok(readme.includes(field), `README should document ${field}`);
