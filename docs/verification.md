@@ -571,6 +571,14 @@ Tests (`tests/controller-restart.test.js`; count **302 → 303**, +1):
   healthy retry returned `ok:true` while the holder was alive and the recipe
   reappeared in recents. After the fix all tests pass.
 
+Re-run on the docs commit after `af06fa1` (only this record added): Node 20
+`npm test` **303/303 pass**, 4591.6 ms; Electron Node 24 full suite
+**303/303 pass**, 4015.3 ms; `node scripts/e2e-smoke.mjs` PASS, 3956 ms
+(ports 50249/50250, `disposed=true fixturesGone=true portsFree=true
+forcedKills=0`); Electron smoke PASS, 3833 ms (ports 50316/50317, same clean
+cleanup); `node --check client.js`, `node --check src/controller.js` and
+`git diff --check HEAD~2..HEAD` exit 0.
+
 ### Observed results on `ff8e0e9` (macOS / darwin)
 
 | Runtime | Exact command | Observed |
