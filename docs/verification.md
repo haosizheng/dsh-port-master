@@ -317,6 +317,13 @@ inside an installed DSH desktop app.
 | PATH Node 20.18.3 | `node scripts/plain-node.mjs`-resolved fixture; `node --check client.js` and `node --check` over `index.js`, `src/*.js`, `src/scanner/*.js`, `scripts/*.mjs`, `tests/*.test.js` | all exit 0 |
 | PATH Node 20.18.3 | JSON parse of `locale/*.json` and `package.json`; `git diff --check` | all exit 0, no whitespace errors |
 
+Re-run on the docs commit `1c2f1e9` (identical runtime/source files, only this
+record added): Node 20 `npm test` **298/298 pass**, 4297.2 ms; Electron Node
+24 full suite **298/298 pass**, 3978.1 ms; `node scripts/e2e-smoke.mjs` PASS,
+3893 ms on ephemeral ports 57314/57315 with `disposed=true fixturesGone=true
+portsFree=true forcedKills=0`; `node --check client.js` and
+`git diff --check HEAD~2..HEAD` exit 0.
+
 The real macOS e2e flow still uses a direct `node server.js` fixture (root
 and listener cwd are the same directory), so it does not by itself exercise
 differing root/listener cwds; that case is covered by the classify,
