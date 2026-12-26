@@ -1277,12 +1277,12 @@ test('detail.command redacts quoted assignments, header values, and compound quo
     },
     {
       command: 'node server.js API_KEY="env-secret alpha beta"',
-      expected: 'node server.js API_KEY=***',
+      expected: 'node server.js ***',
       secret: 'env-secret',
     },
     {
       command: 'node server.js --api-key=inline-secret-value',
-      expected: 'node server.js --api-key=***',
+      expected: 'node server.js ***',
       secret: 'inline-secret-value',
     },
     {
@@ -1300,6 +1300,65 @@ test('detail.command redacts quoted assignments, header values, and compound quo
     const fixture = serviceFixture({
       root: { command: entry.command },
     });
+    const { controller } = setup({ fixture });
+    const snapshot = await controller.getSnapshot();
+    assert.equal(snapshot.services.length, 1, entry.command);
+    assert.equal(snapshot.services[0].detail.command, entry.expected);
+    assert.equal(JSON.stringify(snapshot).includes(entry.secret), false);
+  }
+});
+
+test('detail.command masks quoted credential URLs, node -e expressions, and quoted env assignments', async () => {
+  const cases = [
+    {
+      command: 'node server.js --url "https://user:pass@example.com/x"',
+      expected: 'node server.js --url ***',
+      secret: 'user:pass',
+    },
+    {
+      command: "node -e fetch('https://user:pass@example.com/x')",
+      expected: 'node -e ***',
+      secret: 'user:pass',
+    },
+    {
+      command: 'node -e "fetch(\'https://user:pass@example.com/x\')"',
+      expected: 'node -e ***',
+      secret: 'user:pass',
+    },
+    {
+      command: 'node server.js "API_KEY=env-secret-alpha"',
+      expected: 'node server.js ***',
+      secret: 'env-secret-alpha',
+    },
+    {
+      command: "node server.js 'API_KEY=env-secret-beta'",
+      expected: 'node server.js ***',
+      secret: 'env-secret-beta',
+    },
+    {
+      command: 'node -e "process.env.API_KEY=\'env-secret-gamma\'"',
+      expected: 'node -e ***',
+      secret: 'env-secret-gamma',
+    },
+    {
+      command: 'node server.js "API_KEY=escaped\\-env-secret"',
+      expected: 'node server.js ***',
+      secret: 'escaped\\-env-secret',
+    },
+  ];
+  for (const entry of cases) {
+    const base = serviceFixture({
+      root: { command: entry.command },
+    });
+    // The `node -e` expression is not a recognized launcher, so keep only the
+    // single launch root here; the child worker would become its own service.
+    const fixture = {
+      ...base,
+      childPid: null,
+      processes: [base.processes[0]],
+      listeners: [base.listeners[0]],
+      cwds: new Map([[ROOT_PID, PROJECT]]),
+    };
     const { controller } = setup({ fixture });
     const snapshot = await controller.getSnapshot();
     assert.equal(snapshot.services.length, 1, entry.command);

@@ -344,18 +344,79 @@ function splitForRedaction(command) {
   return tokens;
 }
 
-// redactArgv is argv-token based. A ps command string can contain a quoted
-// compound token with its own flags/assignments; if redacting its parts would
-// change anything, hide the whole compound token rather than risk a leak.
-function compoundTokenNeedsMask(token) {
+// redactArgv is argv-token based. A ps command string can wrap a credential in
+// quotes, backslashes, or expression punctuation (`fetch('https://...')`), so
+// the sensitive pattern is no longer at the token start. For every variant
+// (original and quote-/backslash-stripped content, including single-part
+// tokens) test the whole content, whitespace parts, and suffixes after
+// expression punctuation. If redacting any variant would change it, hide the
+// whole original token rather than risk leaving part of the credential visible.
+const REDACTION_SEGMENT_DELIMITERS = new Set([
+  '(',
+  '[',
+  '{',
+  '=',
+  ',',
+  ':',
+  ';',
+  '|',
+  '&',
+  '<',
+  '>',
+]);
+const REDACTION_TRAILING_PUNCTUATION = /[\s)\]};,]+$/;
+
+function redactionVariants(token) {
   const variants = [token];
-  const stripped = token.replace(/^[\s"'`(\[]+/, '');
-  if (stripped !== token && stripped.length > 0) variants.push(stripped);
-  for (const variant of variants) {
+  const unquoted = token.replace(/["'`\\]/g, '');
+  if (unquoted.length > 0 && unquoted !== token) variants.push(unquoted);
+  return variants;
+}
+
+function wouldRedactTokenValue(candidate) {
+  if (typeof candidate !== 'string' || candidate.length === 0) return false;
+  return redactArgv([candidate])[0] !== candidate;
+}
+
+function redactionSegmentNeedsMask(segment) {
+  if (wouldRedactTokenValue(segment)) return true;
+  const trimmed = segment.replace(REDACTION_TRAILING_PUNCTUATION, '');
+  if (
+    trimmed.length > 0 &&
+    trimmed !== segment &&
+    wouldRedactTokenValue(trimmed)
+  ) {
+    return true;
+  }
+  for (let index = 1; index < segment.length; index += 1) {
+    if (!REDACTION_SEGMENT_DELIMITERS.has(segment[index - 1])) continue;
+    const suffix = segment.slice(index);
+    if (wouldRedactTokenValue(suffix)) return true;
+    const cleaned = suffix.replace(REDACTION_TRAILING_PUNCTUATION, '');
+    if (
+      cleaned.length > 0 &&
+      cleaned !== suffix &&
+      wouldRedactTokenValue(cleaned)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function displayTokenNeedsMask(token) {
+  for (const variant of redactionVariants(token)) {
     const parts = variant.split(/\s+/).filter(Boolean);
-    if (parts.length <= 1) continue;
-    const redacted = redactArgv(parts);
-    if (redacted.some((part, index) => part !== parts[index])) return true;
+    if (parts.length === 0) continue;
+    if (parts.length > 1) {
+      const redactedParts = redactArgv(parts);
+      if (redactedParts.some((part, index) => part !== parts[index])) {
+        return true;
+      }
+    }
+    for (const part of parts) {
+      if (redactionSegmentNeedsMask(part)) return true;
+    }
   }
   return false;
 }
@@ -366,9 +427,7 @@ function redactCommand(command) {
   const redacted = redactArgv(tokens);
   return redacted
     .map((token, index) =>
-      token === tokens[index] && compoundTokenNeedsMask(tokens[index])
-        ? REDACTED
-        : token,
+      displayTokenNeedsMask(tokens[index]) ? REDACTED : token,
     )
     .join(' ');
 }
