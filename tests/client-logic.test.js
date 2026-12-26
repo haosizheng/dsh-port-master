@@ -180,7 +180,7 @@ test('restartSuccessStatus explains a changed port and always names only the obs
     params: { url: 'http://localhost:55643' },
     details: [{
       key: 'status.restartedPortChanged',
-      params: { requestedPort: 55642, url: 'http://localhost:55643' },
+      params: { port: 55642, url: 'http://localhost:55643' },
     }],
   });
 
@@ -198,7 +198,7 @@ test('restartSuccessStatus explains a changed port and always names only the obs
     params: { url: 'http://127.0.0.1:55643' },
     details: [{
       key: 'status.restartedPortChanged',
-      params: { requestedPort: 55642, url: 'http://127.0.0.1:55643' },
+      params: { port: 55642, url: 'http://127.0.0.1:55643' },
     }],
   });
 
@@ -215,9 +215,42 @@ test('restartSuccessStatus explains a changed port and always names only the obs
     params: { url: 'http://localhost:55643' },
     details: [{
       key: 'status.restartedPortChanged',
-      params: { requestedPort: 55642, url: 'http://localhost:55643' },
+      params: { port: 55642, url: 'http://localhost:55643' },
     }],
   });
+
+  // The live port-change flow: the controller selected and reached the new
+  // port, so requestedPort === actualPort. The saved start method's port
+  // (from the Recently stopped entry the user clicked) is what changed.
+  const fromSavedPort = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55643,
+    actualPort: 55643,
+    service: { url: 'http://localhost:55643' },
+    recipeSaved: true,
+  }, 55642));
+  assert.deepEqual(fromSavedPort, {
+    tone: 'success',
+    key: 'status.restarted',
+    params: { url: 'http://localhost:55643' },
+    details: [{
+      key: 'status.restartedPortChanged',
+      params: { port: 55642, url: 'http://localhost:55643' },
+    }],
+  });
+
+  // A stale/malformed saved port is ignored; the result's requested target
+  // is still a valid fallback signal.
+  const badSavedPort = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55643,
+    actualPort: 55644,
+    service: { url: 'http://localhost:55644' },
+  }, 'not-a-port'));
+  assert.deepEqual(badSavedPort.details, [{
+    key: 'status.restartedPortChanged',
+    params: { port: 55643, url: 'http://localhost:55644' },
+  }]);
 
   const unchanged = plain(restartSuccessStatus({
     ok: true,
@@ -264,7 +297,7 @@ test('restartSuccessStatus keeps the changed-port explanation beside a recipe sa
     details: [
       {
         key: 'status.restartedPortChanged',
-        params: { requestedPort: 55642, url: 'http://localhost:55643' },
+        params: { port: 55642, url: 'http://localhost:55643' },
       },
       { key: 'status.restartedNotSaved' },
     ],

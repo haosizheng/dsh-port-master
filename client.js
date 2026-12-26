@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
       'status.stale': '服务状态已经变化，列表已刷新，请重新确认。',
       'status.restarted': '已重新开启：{url}',
       'status.restartedNoUrl': '服务已重新开启。',
-      'status.restartedPortChanged': '端口 {requestedPort} 当时被占用，服务现在运行在 {url}。',
+      'status.restartedPortChanged': '端口 {port} 当时被占用，服务现在运行在 {url}。',
       'status.restartedNotSaved': '服务已重新开启，但新的启动方式和端口未能保存；下次重新开启可能仍使用旧的启动方式或端口。',
       'status.restartStarting': '服务仍在启动，但暂未检测到端口。',
       'status.cancelStartDone': '已停止等待「{project}」。',
@@ -268,7 +268,7 @@ window.__ModuleLoader__.load({
       'status.stale': 'The service state changed. The list was refreshed; please check again.',
       'status.restarted': 'Started again: {url}',
       'status.restartedNoUrl': 'The service started again.',
-      'status.restartedPortChanged': 'Port {requestedPort} was in use. The service is now at {url}.',
+      'status.restartedPortChanged': 'Port {port} was in use. The service is now at {url}.',
       'status.restartedNotSaved': 'The service started again, but the new start method and port could not be saved. Starting it again later may use the old method or port.',
       'status.restartStarting': 'The service is still starting, and no port has been detected yet.',
       'status.cancelStartDone': 'Stopped waiting for “{project}”.',
@@ -583,26 +583,35 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    // The port the user expected: the saved start method's port (from the
+    // Recently stopped entry they clicked) when known, otherwise the launch
+    // target the controller reports. The address shown always comes from
+    // actualUrlFromResult, never from this expected port.
+    function restartExpectedPort(result, savedPort) {
+      if (isValidPort(savedPort)) return savedPort;
+      return isValidPort(result.requestedPort) ? result.requestedPort : null;
+    }
+
     // A successful restart stays a success even when persisting the updated
     // start method failed or the service came up on another port. Each fact
     // is attached as a visible detail line, and both survive together.
-    function restartSuccessStatus(result) {
+    function restartSuccessStatus(result, savedPort) {
       const actualUrl = actualUrlFromResult(result);
       const base = actualUrl
         ? { key: 'status.restarted', params: { url: actualUrl } }
         : { key: 'status.restartedNoUrl' };
       const details = [];
-      const requestedPort = result.requestedPort;
       const actualPort = result.actualPort;
+      const expectedPort = restartExpectedPort(result, savedPort);
       if (
         actualUrl !== null &&
-        isValidPort(requestedPort) &&
         isValidPort(actualPort) &&
-        requestedPort !== actualPort
+        expectedPort !== null &&
+        expectedPort !== actualPort
       ) {
         details.push({
           key: 'status.restartedPortChanged',
-          params: { requestedPort, url: actualUrl },
+          params: { port: expectedPort, url: actualUrl },
         });
       }
       const saveFailed = isRecord(result.recipeSaveWarning);
@@ -2124,7 +2133,7 @@ window.__ModuleLoader__.load({
         endBusy(token);
 
         if (result.ok) {
-          setStatus(restartSuccessStatus(result));
+          setStatus(restartSuccessStatus(result, entry.port));
           void refreshSnapshot();
           return;
         }

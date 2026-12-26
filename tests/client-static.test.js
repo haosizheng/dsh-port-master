@@ -608,6 +608,8 @@ test('stop confirmation discloses every address and restart success surfaces a r
   assert.equal(dictionaries.en['list.separator'], ', ');
   assert.match(dictionaries.zh['status.restartedNotSaved'], /未能保存/);
   assert.match(dictionaries.en['status.restartedNotSaved'], /could not be saved/);
+  assert.match(dictionaries.zh['status.restartedPortChanged'], /端口 \{port\} 当时被占用[\s\S]*\{url\}/);
+  assert.match(dictionaries.en['status.restartedPortChanged'], /Port \{port\} was in use\. The service is now at \{url\}\./);
 
   // The dialog derives all addresses from the confirmed service snapshot
   // (not from a single url field) and passes them to both confirmation stages.
@@ -624,13 +626,16 @@ test('stop confirmation discloses every address and restart success surfaces a r
   // Restart success keeps its success wording and adds localized detail lines
   // only for the facts the controller actually reported: a changed port
   // (with the observed URL), a save warning, or both.
-  assert.match(source, /function restartSuccessStatus\s*\(result\)/);
+  assert.match(source, /function restartSuccessStatus\s*\(result, savedPort\)/);
+  assert.match(source, /function restartExpectedPort\s*\(result, savedPort\)/);
+  assert.match(source, /isValidPort\(result\.requestedPort\)/);
+  assert.match(source, /isValidPort\(savedPort\)/);
   assert.match(source, /isRecord\(result\.recipeSaveWarning\)/);
   assert.match(source, /tone:\s*saveFailed \? ['"]warning['"] : ['"]success['"]/);
   assert.match(source, /key:\s*['"]status\.restartedPortChanged['"]/);
-  assert.match(source, /params:\s*\{\s*requestedPort,\s*url:\s*actualUrl\s*\}/);
+  assert.match(source, /params:\s*\{\s*port:\s*expectedPort,\s*url:\s*actualUrl\s*\}/);
   assert.match(source, /details\.push\(\{\s*key:\s*['"]status\.restartedNotSaved['"]\s*\}\)/);
-  assert.match(source, /setStatus\(restartSuccessStatus\(result\)\)/);
+  assert.match(source, /setStatus\(restartSuccessStatus\(result, entry\.port\)\)/);
   assert.match(source, /status\.tone === ['"]warning['"]/);
   assert.match(source, /status\.detailKey\s*\?/, 'stop results should still show their mapped reason detail');
   assert.match(source, /Array\.isArray\(status\.details\)/, 'restart results should render their detail lines');
