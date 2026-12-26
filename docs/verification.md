@@ -4,8 +4,11 @@ Date: 2026-12-26. Host: macOS (darwin), branch `feature/port-master-v1`.
 
 This record covers the automated unit/integration suites, the real macOS
 end-to-end flow, the standalone smoke script and packaging/syntax checks. It
-does **not** claim a DSH profile install or any browser/UX result: those remain
-pending explicit user approval (see the last section).
+also records the user-authorized installation and real DSH Desktop GUI
+verification in the **Final installed DSH Desktop verification** section at the
+end. Earlier chronological sections retain their "pending approval / not
+installed yet" wording for the rounds when they were written; the final section
+is authoritative for the current installed state.
 
 Verified tree: base `278a756` + `cea47e2` (dual-runtime fixture fix) +
 `b8215e8` (e2e test, smoke script and this file) + the docs-guard test commit
@@ -835,3 +838,124 @@ tests/client-static.test.js` → **21/21 pass**. The test count remains
 No live installed-UI recheck was performed in this correction round. Static
 and pure-function tests do not prove rendered appearance, real focus or the
 final installed DSH theme result.
+
+## Final installed DSH Desktop verification (user-authorized, completed)
+
+After the final code fix and UX copy reviews, the user explicitly authorized
+both installing the local bundle and performing real GUI verification. A first
+Computer Use access request timed out; the controller did not retry until the
+user was informed and gave renewed permission. No login credential was guessed,
+read from keychains, or bypassed: a separate unauthenticated browser hit the
+normal "Connect to this Host" screen and was closed.
+
+### Installation and activation
+
+- `plugin_manager install_bundle` with this workspace as target returned
+  `stage: "enable"`, `enabled: true`, `changed: true`,
+  `application: "applied"`, bundle `dsh-port-master`, version `0.1.0`,
+  `warnings: []`.
+- `plugin_manager list_bundles` shows `dsh-port-master` installed, enabled,
+  availability `profile`, source
+  `link:/Users/shibi/Documents/cursor-test/dsh-port-master`, row `port-master`.
+- The profile link is
+  `~/.dsh/profiles/desktop/node_modules/dsh-port-master` → this checkout.
+- Host `Tool.listTools` includes both `port_master_scan` and
+  `port_master_check_port`; the short bilingual port-check prompt was also
+  observed active in the next agent step.
+- After UX code commits, linked code was recomposed with
+  `plugin_manager set_plugin(target="include:port-master", enabled=true)` →
+  `application: "applied"`, `changed: false`. Reopening the page showed the
+  new client copy, confirming the updated Client bundle was in use. The
+  installed code state was `b8e9a02` plus docs-only `fab9487`.
+
+### Real DSH window checks (macOS, DSH 0.3.0-rc.4 Desktop)
+
+The live window was inspected through Computer Use accessibility, screenshots,
+and DOM-directed button actions. Own fixtures below were created only for
+this verification, using temporary project directories and ephemeral ports.
+Pre-existing user services on ports 4174 and 5173 were never targeted.
+
+- **Navigation / plugin metadata:** the sidebar showed 「端口管家」 with its
+  shield-and-plug glyph; the Plugins list and detail page rendered the same
+  icon, title, version 0.1.0, benefit-first descriptions in English and
+  Chinese, and an English README section after the UX fix. `meta.detail` is
+  absent and no metadata diagnostic/fallback appeared.
+- **Layout / themes / locale:** the page title and Refresh button cleared the
+  macOS window chrome (template variable `--dsh-frame-top-clearance` included);
+  the page was inspected in Chinese dark, Chinese light, English light and
+  English dark themes. Chinese and English runtime copy switched live and
+  rendered correctly. DSH language and appearance were restored to `中文` and
+  `跟随系统` after the checks.
+- **Cards / plain language:** real cards displayed project, framework,
+  observed URL, memory, uptime and where it was started. English now shows
+  `about 1 hour`, `Running for about 1 hour`, `2 minutes`, and
+  `23 other local programs are not shown.` (not `1 days` /
+  `1 other local listeners`). Per-card actions expose project-aware accessible
+  names such as `结束「port-master-ui-recheck」的服务`.
+- **Owned external fixture (first run, port 55642):** the UI detected
+  `port-master-ui-fixture` (Vite, `其他方式启动`, about 37–38 MB). The in-page
+  stop dialog showed project, URL, memory and uptime, with Cancel initially
+  focused; after cancelling, accessibility reported focus back on the
+  triggering `结束服务` control. Confirming stop removed the page card with a
+  success status, the fixture PID (57816) exited, the port was free, and the
+  recipe file was created at
+  `~/.dsh/storages/port-master/recipes.json` with argv, cwd, project and port.
+- **Reopen and changed port:** UI `重新开启` launched a new owned child of the
+  DSH Host process (observed listener PID 59781, parent 1813), the page showed
+  `由端口管家启动` and the observed URL. After stopping it again, an owned
+  occupant process was started on port 55642; the UI reopen then showed the
+  actually observed new address `http://localhost:55643` and reported it only
+  after readiness. The occupant remained alive (HTTP 200), the new managed
+  listener PID 61771 was a child of the DSH Host, and the saved recipe's port
+  updated to 55643.
+- **Stop warning and port explanation (post-UX fix):** after the updated client
+  was loaded, a fresh owned fixture on port 59659 showed the explicit warning
+  that Port Master will try to remember how to start, and that if it cannot be
+  saved the service cannot be reopened here after stopping. With the old port
+  occupied by an owned process, UI reopen displayed the second line
+  `端口 59659 当时不可用，服务现在运行在 http://localhost:59660。` in Chinese,
+  and the same flow in English showed `Port 59659 was unavailable. The service
+  is now at http://localhost:59660.` alongside the observed URL. The message
+  contains no invented port.
+- **Multi-address confirmation / details:** a second owned fixture listening on
+  two ports (57118, 57119) showed `其他端口：57119`; its stop dialog listed both
+  `http://localhost:57118、http://localhost:57119`. Cancel closed the dialog and
+  left the fixture running. Expanding `详情` showed the working directory and
+  the start command under a localized “sensitive arguments masked” label.
+- **Forget flow:** after the UX fix the action is labeled
+  `忘记启动方式` / `Forget start method`; its confirmation and success toast
+  explain that the saved start method is deleted and the service cannot be
+  reopened here. The success toast was observed as
+  `已删除「port-master-ui-recheck」的启动方式，之后不能在这里重新开启这项服务。`;
+  Recently stopped returned to its empty state.
+- **UI/UX review:** an independent review of the real screenshots found no
+  blocking issue and six should-fix UX/copy issues plus two minor accessibility
+  polish items. All were fixed and a scoped re-review returned clean; a final
+  live recheck confirmed the changed copy and explanations above. Screenshots
+  from the checks are kept under
+  `.superpowers/sdd/2026-12-26-port-master/screenshots/` (ignored scratch, not
+  shipped in the package).
+- **Cleanup:** all owned fixture processes were stopped, all test-owned ports
+  were closed, temporary project/state directories were removed, and the
+  test-created empty recipe store was deleted. Existing user services on ports
+  4174 and 5173 were still listening afterwards. No unrelated process was
+  signalled.
+
+### Verification scope / remaining limits
+
+- Live evidence covers the main success flows and dialogs listed above. The
+  forced-stop second confirmation, startup timeout/starting card, log-tail
+  failure rendering, disabled-restart reasons, storage failures, loading/empty
+  states and narrow-width/high-zoom or screen-reader behavior are covered by
+  automated/static code tests or code inspection, not all by live screenshots;
+  no claim of a full WCAG audit is made. These are not known defects.
+- Final controller checks on the committed tree (docs-only changes after the
+  verified code) are recorded here; no plugin install/uninstall or profile
+  source edit was done by shell:
+
+| Runtime / check | Command | Observed |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 4872.2 ms (includes real e2e) |
+| DSH Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 3923.7 ms |
+| macOS smoke | `node scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3784 ms, ports 62042/62043, actual 62043 reported, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| Static checks | `node --check index.js`, `node --check client.js`, `node --check src/controller.js`, `git diff --check`, JSON parse of `locale/*.json` + `package.json` | all exit 0 |

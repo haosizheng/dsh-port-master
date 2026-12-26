@@ -2,7 +2,7 @@
 
 端口管家是给 DeepSeek Harness（DSH）用的 macOS 插件包 `dsh-port-master`。它把本机仍在监听的本地开发服务放进 DSH 侧栏的「端口管家」页：看清是哪个项目、哪个地址、占了多少内存、运行了多久，确认后结束它；如果插件记住了启动方式，之后可以在同一页重新开启。
 
-> **当前状态：** 代码、自动化测试与真实 macOS 端到端冒烟已通过；已按用户授权安装到当前 desktop profile（`dsh-port-master` 0.1.0，插件状态已生效），`port_master_scan` 与 `port_master_check_port` 两条只读工具已注册。**真实安装后的图形界面验收尚未完成**：桌面控制授权超时，插件管理器显示、侧栏页面、主题、焦点和交互仍待实机确认，不能把静态或纯函数测试当成界面已验收。
+> **当前状态：** 已按用户授权安装到当前 desktop profile（`dsh-port-master` 0.1.0，已启用），`port_master_scan` 与 `port_master_check_port` 两条只读工具已注册。自动化测试在 Node 20 与 DSH 自带 Electron Node 24 下均 309/309 通过，真实 macOS 端到端冒烟通过；**真实 DSH 桌面主要流程实测已通过**：插件列表/详情与图标、侧栏入口、中英文、浅色/深色、确认结束、重新开启与换端口说明、多端口确认、忘记启动方式、焦点恢复和测试数据清理均已现场检查（证据见 `docs/verification.md`）。仅支持 macOS（V1）；Windows/Linux 未实现。
 
 ## English
 
@@ -178,7 +178,7 @@ npm test
 
 `tests/client-static.test.js` 是静态契约检查：验证 `package.json` 导出与 `files` 覆盖运行时资源、加载器 id 与无 `@deepseek-ai/dsh-client-*` 导入、仅使用允许的 DSH 主题令牌、页面顶部内边距叠加宿主的 `--dsh-frame-top-clearance`、无原生 `confirm`/`alert`/`prompt`、端点与轮询/中止/焦点/确认相关代码标记、结束确认包含全部地址、重新开启成功时的换端口说明与启动记录保存警告、文案的单复数与普通用语、卡片动作的项目化无障碍名称、SVG 的 XML 结构与约束、双语 locale 的 `meta.title`/`meta.description` 且无 `meta.detail`、以及本 README 的内容。`tests/client-logic.test.js` 在 VM 中只执行纯辅助函数（地址列表、时长单复数、重新开启结果与实际端口说明），不渲染 React。**这些检查不渲染页面，不能证明实际外观、焦点行为或真实安装后的交互。**
 
-真实安装后的验收清单（已按授权安装；以下图形界面项尚未完成，不能记为通过）：
+真实安装后的验收清单（已安装；主要流程已在真实桌面实测，瞬时加载/失败等状态以自动化测试为准，详见 `docs/verification.md`）：
 
 1. 在插件详情和侧栏入口检查中英文标题、描述和图标，以及未出现元数据诊断或回退图。
 2. 在浅色/深色主题、中文/英文和窄宽度下检查页面排版、URL 换行、可展开详情与日志、焦点可见轮廓与减少动态效果偏好。
