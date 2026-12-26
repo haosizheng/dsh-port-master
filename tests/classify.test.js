@@ -122,6 +122,7 @@ test('groups an npm -> sh -> vite chain under the package-manager root', () => {
       rootPid: 210,
       pids: [210, 220, 230],
       cwd: PROJECT,
+      launchCwd: PROJECT,
       projectName: 'web-app',
       framework: 'vite',
       ports: [5173],
@@ -222,6 +223,7 @@ test('two independently launched services in one project stay separate', () => {
     rootPid: 310,
     pids: [310],
     cwd: PROJECT,
+    launchCwd: PROJECT,
     projectName: 'web-app',
     framework: 'flask',
     ports: [5000],
@@ -1299,4 +1301,62 @@ test('targetId is stable across input ordering and changes with identity and por
     a,
     serviceTargetId({ rootPid: 210, startedAt: START, ports: [5173, 5175] }),
   );
+});
+
+test('records the launch root cwd separately from a listener cwd in a subdirectory', () => {
+  const MONO = '/Users/me/projects/mono';
+  const WEB = '/Users/me/projects/mono/web';
+  const processes = [
+    proc(2000, 1, {
+      executable: '/usr/local/bin/npm',
+      command: 'npm run dev',
+    }),
+    proc(2010, 2000, {
+      executable: '/usr/local/bin/node',
+      command: 'node /Users/me/projects/mono/node_modules/vite/bin/vite.js',
+      rssKb: 400,
+    }),
+  ];
+  const result = snapshot({
+    listeners: [listener(2010, 5173)],
+    processes: withDsh(...processes),
+    cwds: new Map([
+      [2000, MONO],
+      [2010, WEB],
+    ]),
+    projectInfos: new Map([
+      [MONO, { name: 'mono', framework: 'vite' }],
+      [WEB, { name: 'web', framework: 'vite' }],
+    ]),
+  });
+
+  assert.equal(result.services.length, 1);
+  const service = result.services[0];
+  // The card may keep describing the listener's project folder...
+  assert.equal(service.cwd, WEB);
+  // ...but the launch command actually ran at the package-manager root.
+  assert.equal(service.launchCwd, MONO);
+  assert.equal(service.rootPid, 2000);
+  assert.equal(service.primaryPort, 5173);
+  assert.equal(service.framework, 'vite');
+});
+
+test('launch root cwd falls back to the chosen listener cwd when the root has no usable cwd', () => {
+  const processes = [
+    proc(210, 1, { executable: '/opt/homebrew/bin/npm', command: 'npm run dev' }),
+    proc(230, 210, {
+      executable: '/usr/local/bin/node',
+      command: `node ${PROJECT}/node_modules/vite/bin/vite.js`,
+    }),
+  ];
+  const result = snapshot({
+    listeners: [listener(230, 5173)],
+    processes: withDsh(...processes),
+    cwds: new Map([[230, PROJECT]]),
+    projectInfos: VITE_PROJECTS,
+  });
+
+  assert.equal(result.services.length, 1);
+  assert.equal(result.services[0].cwd, PROJECT);
+  assert.equal(result.services[0].launchCwd, PROJECT);
 });

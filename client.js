@@ -87,13 +87,14 @@ window.__ModuleLoader__.load({
       'recent.forget': '忘记',
       'recent.forgetting': '正在忘记…',
       'modal.cancel': '取消',
+      'list.separator': '、',
       'stop.title': '结束「{project}」？',
-      'stop.body': '将停止 {url}。内存：{memory}；运行时长：{uptime}。',
+      'stop.body': '将停止 {urls}。内存：{memory}；运行时长：{uptime}。',
       'stop.note': '如果端口管家记住了启动方式，之后可以在「最近结束」中重新开启。',
       'stop.confirm': '结束服务',
       'stop.busy': '正在结束…',
       'stop.forceTitle': '仍在运行，强制结束？',
-      'stop.forceBody': '「{project}」在宽限期后仍未退出。强制结束会立即终止它，未保存的工作可能丢失。',
+      'stop.forceBody': '「{project}」在宽限期后仍未退出。强制结束会立即停止 {urls}，未保存的工作可能丢失。',
       'stop.forceConfirm': '强制结束',
       'stop.forceBusy': '正在强制结束…',
       'cancelStart.title': '停止等待「{project}」？',
@@ -109,6 +110,7 @@ window.__ModuleLoader__.load({
       'status.stale': '服务状态已经变化，列表已刷新，请重新确认。',
       'status.restarted': '已重新开启：{url}',
       'status.restartedNoUrl': '服务已重新开启。',
+      'status.restartedNotSaved': '服务已重新开启，但新的启动方式和端口未能保存；下次重新开启可能仍使用旧的启动方式或端口。',
       'status.restartStarting': '服务仍在启动，但暂未检测到端口。',
       'status.cancelStartDone': '已停止等待「{project}」。',
       'status.cancelStartGone': '这个启动记录已不在启动中。',
@@ -216,13 +218,14 @@ window.__ModuleLoader__.load({
       'recent.forget': 'Forget',
       'recent.forgetting': 'Forgetting…',
       'modal.cancel': 'Cancel',
+      'list.separator': ', ',
       'stop.title': 'Stop “{project}”?',
-      'stop.body': 'This will stop {url}. Memory: {memory}; running for {uptime}.',
+      'stop.body': 'This will stop {urls}. Memory: {memory}; running for {uptime}.',
       'stop.note': 'If Port Master saved how to start it, you can start it again from Recently stopped.',
       'stop.confirm': 'Stop service',
       'stop.busy': 'Stopping…',
       'stop.forceTitle': 'Still running. Force stop?',
-      'stop.forceBody': '“{project}” is still running after the grace period. Forcing it to stop ends it immediately; unsaved work may be lost.',
+      'stop.forceBody': '“{project}” is still running after the grace period. Forcing it to stop immediately stops {urls}; unsaved work may be lost.',
       'stop.forceConfirm': 'Force stop',
       'stop.forceBusy': 'Forcing stop…',
       'cancelStart.title': 'Stop waiting for “{project}”?',
@@ -238,6 +241,7 @@ window.__ModuleLoader__.load({
       'status.stale': 'The service state changed. The list was refreshed; please check again.',
       'status.restarted': 'Started again: {url}',
       'status.restartedNoUrl': 'The service started again.',
+      'status.restartedNotSaved': 'The service started again, but the new start method and port could not be saved. Starting it again later may use the old method or port.',
       'status.restartStarting': 'The service is still starting, and no port has been detected yet.',
       'status.cancelStartDone': 'Stopped waiting for “{project}”.',
       'status.cancelStartGone': 'This service is no longer starting.',
@@ -475,6 +479,31 @@ window.__ModuleLoader__.load({
       return [...new Set(ports)].filter((port) => port !== primary);
     }
 
+    // Every address the server will stop for this service: the primary URL
+    // plus one address per additional observed port, on the primary URL's
+    // scheme and host. A confirmation must never omit a port the server stops.
+    function stopAddressesOf(service) {
+      if (!isRecord(service)) return [];
+      const url = trimmedText(service.url);
+      const extras = extraPortsOf(service);
+      const addresses = url === null ? [] : [url];
+      let base = null;
+      if (url !== null) {
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            base = `${parsed.protocol}//${parsed.hostname}`;
+          }
+        } catch {
+          base = null;
+        }
+      }
+      for (const port of extras) {
+        addresses.push(base !== null ? `${base}:${port}` : `http://localhost:${port}`);
+      }
+      return addresses;
+    }
+
     function logTailOf(value) {
       return typeof value === 'string' && value.trim().length > 0 ? value : '';
     }
@@ -516,6 +545,19 @@ window.__ModuleLoader__.load({
         return `http://localhost:${actualPort}`;
       }
       return null;
+    }
+
+    // A successful restart stays a success even when persisting the updated
+    // recipe failed; the save failure is attached as a visible warning detail.
+    function restartSuccessStatus(result) {
+      const actualUrl = actualUrlFromResult(result);
+      const base = actualUrl
+        ? { key: 'status.restarted', params: { url: actualUrl } }
+        : { key: 'status.restartedNoUrl' };
+      if (isRecord(result.recipeSaveWarning)) {
+        return { tone: 'warning', ...base, detailKey: 'status.restartedNotSaved' };
+      }
+      return { tone: 'success', ...base };
     }
 
     // JSON is parsed on every HTTP status: 4xx/5xx controller results carry the
@@ -596,7 +638,7 @@ window.__ModuleLoader__.load({
   width: 100%;
   max-width: 960px;
   margin: 0 auto;
-  padding: 28px clamp(16px, 4vw, 40px) 48px;
+  padding: calc(28px + var(--dsh-frame-top-clearance, 0px)) clamp(16px, 4vw, 40px) 48px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -994,6 +1036,9 @@ window.__ModuleLoader__.load({
 .port-master .pm-status-info {
   border-left-color: var(--dsw-alias-state-idle-primary);
 }
+.port-master .pm-status-warning {
+  border-left-color: var(--dsw-alias-state-warn-primary);
+}
 .port-master .pm-state {
   display: flex;
   flex-direction: column;
@@ -1358,13 +1403,16 @@ window.__ModuleLoader__.load({
         typeof service.startedAt === 'number' && Number.isFinite(service.startedAt)
           ? service.startedAt
           : NaN;
+      const addresses = stopAddressesOf(service);
+      const urls =
+        addresses.length > 0 ? addresses.join(t('list.separator')) : t('value.unknown');
       const body = confirmStage
         ? t('stop.body', {
-            url: trimmedText(service.url) || t('value.unknown'),
+            urls,
             memory: formatMemory(service.memoryMb, t),
             uptime: formatDuration(Number.isFinite(startedAt) ? now - startedAt : NaN, t),
           })
-        : t('stop.forceBody', { project });
+        : t('stop.forceBody', { project, urls });
 
       return h(
         Modal,
@@ -1693,7 +1741,14 @@ window.__ModuleLoader__.load({
 
     function StatusNotice({ status, t, regionRef }) {
       if (!status) return null;
-      const tone = status.tone === 'success' ? 'success' : status.tone === 'error' ? 'error' : 'info';
+      const tone =
+        status.tone === 'success'
+          ? 'success'
+          : status.tone === 'warning'
+            ? 'warning'
+            : status.tone === 'error'
+              ? 'error'
+              : 'info';
       return h(
         'div',
         {
@@ -2004,12 +2059,7 @@ window.__ModuleLoader__.load({
         endBusy(token);
 
         if (result.ok) {
-          const actualUrl = actualUrlFromResult(result);
-          setStatus(
-            actualUrl
-              ? { tone: 'success', key: 'status.restarted', params: { url: actualUrl } }
-              : { tone: 'success', key: 'status.restartedNoUrl' },
-          );
+          setStatus(restartSuccessStatus(result));
           void refreshSnapshot();
           return;
         }

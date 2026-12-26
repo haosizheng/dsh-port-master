@@ -1131,9 +1131,13 @@ export function createController({
     return promoted;
   }
 
+  // Update the in-memory recipe and persist it. `saved` keeps the historical
+  // boolean semantics (true only after the store accepted the write); a
+  // nonfatal `warning` describes why persistence did not happen so a restart
+  // that already succeeded can tell the user the saved method is now stale.
   async function updateRecipeAfterLaunch(record, actualPort, at) {
     if (!record || !record.recipe || typeof record.recipe !== 'object') {
-      return false;
+      return { saved: false, warning: null };
     }
     const updated = {
       ...record.recipe,
@@ -1142,12 +1146,28 @@ export function createController({
       lastUsedAt: at,
     };
     record.recipe = updated;
-    if (!store || typeof store.upsert !== 'function') return false;
+    if (!store || typeof store.upsert !== 'function') {
+      return {
+        saved: false,
+        warning: {
+          code: 'recipe-store-unavailable',
+          message:
+            'The service started, but recipe storage is unavailable, so the new launch method and port could not be saved.',
+        },
+      };
+    }
     try {
       await store.upsert(cloneRecipe(updated));
-      return true;
-    } catch {
-      return false;
+      return { saved: true, warning: null };
+    } catch (error) {
+      return {
+        saved: false,
+        warning: safeStoreError(
+          error,
+          'recipe-store-write-failed',
+          'The service started, but the saved launch method and port could not be updated.',
+        ),
+      };
     }
   }
 
@@ -1759,6 +1779,33 @@ export function createController({
     return [...ports];
   }
 
+  // The direct child we spawned is the only PID whose identity stays proven
+  // without a fresh scan: Node keeps the PID reserved while the handle is
+  // live, and the exit/close/error events mark it gone. Descendants from an
+  // older scan (record.knownTree) may have exited and been recycled since, so
+  // they are never signalled from stale data.
+  function liveManagedChildPid(record) {
+    if (!record || typeof record !== 'object') return null;
+    if (record.exited || record.error || record.closed) return null;
+    const child = record.child;
+    if (!child || typeof child !== 'object') return null;
+    const pid = Number(child.pid);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+    if (record.pid !== null && record.pid !== pid) return null;
+    if (child.exitCode !== null && child.exitCode !== undefined) return null;
+    if (child.signalCode !== null && child.signalCode !== undefined) return null;
+    return pid;
+  }
+
+  function fallbackManagedPids(records) {
+    const pids = new Set();
+    for (const record of records) {
+      const pid = liveManagedChildPid(record);
+      if (pid !== null) pids.add(pid);
+    }
+    return [...pids].sort((a, b) => a - b);
+  }
+
   async function terminateManagedRecords(records) {
     for (const record of records) record.retainUntilVerified = true;
     let beforeState = null;
@@ -1767,15 +1814,20 @@ export function createController({
     } catch {
       beforeState = null;
     }
-    if (!beforeState) {
-      return { ok: false, code: 'scan-failed', pids: [], beforeState: null };
-    }
-    const pids = collectManagedPids(records, beforeState);
+    // If the scanner is unavailable (for example a transient lsof/ps failure
+    // during unload), fall back to the still-live direct child handles. This
+    // keeps the normal-unload cleanup promise without ever signalling a PID
+    // whose identity cannot be proven now.
+    const fallback = !beforeState;
+    const pids = fallback
+      ? fallbackManagedPids(records)
+      : collectManagedPids(records, beforeState);
+    const extra = fallback ? { fallback: true } : {};
     if (pids.length === 0) {
-      return { ok: true, confirmed: true, pids, beforeState, final: null };
+      return { ok: true, confirmed: true, pids, beforeState, final: null, ...extra };
     }
     if (!processControl || typeof processControl.terminatePids !== 'function') {
-      return { ok: false, code: 'stop-failed', pids, beforeState };
+      return { ok: false, code: 'stop-failed', pids, beforeState, ...extra };
     }
     let first;
     try {
@@ -1784,7 +1836,7 @@ export function createController({
         graceMs: config.stopGraceMs,
       });
     } catch {
-      return { ok: false, code: 'stop-failed', pids, beforeState };
+      return { ok: false, code: 'stop-failed', pids, beforeState, ...extra };
     }
     let final = first;
     if (!controlConfirmed(first)) {
@@ -1796,7 +1848,14 @@ export function createController({
             graceMs: config.stopGraceMs,
           });
         } catch {
-          return { ok: false, code: 'stop-failed', pids, beforeState, final: first };
+          return {
+            ok: false,
+            code: 'stop-failed',
+            pids,
+            beforeState,
+            final: first,
+            ...extra,
+          };
         }
       }
     }
@@ -1806,6 +1865,7 @@ export function createController({
       pids,
       beforeState,
       final,
+      ...extra,
     };
   }
 
@@ -2186,11 +2246,13 @@ export function createController({
     record.stage = 'ready';
     record.actualPort = actualPort;
     record.readyAt = currentTime();
-    const recipeSaved = await updateRecipeAfterLaunch(
+    const recipeSave = await updateRecipeAfterLaunch(
       record,
       actualPort,
       record.readyAt,
     );
+    const recipeSaved = recipeSave.saved === true;
+    const recipeSaveWarning = recipeSave.warning ?? null;
     if (signal.aborted || shutdownRequested) return cancelled(record);
     const snapshot = await buildPublicSnapshot(lastState);
     const internalService = lastState.services.find(
@@ -2206,6 +2268,7 @@ export function createController({
       requestedPort: targetPort,
       actualPort,
       recipeSaved,
+      ...(recipeSaveWarning ? { recipeSaveWarning } : {}),
     };
   }
 
@@ -2241,15 +2304,21 @@ export function createController({
       };
     }
     if (!termination.confirmed) {
-      const snapshot = await buildPublicSnapshot(
-        termination.beforeState ?? (await scanState()),
-      );
+      let snapshot = null;
+      if (termination.beforeState) {
+        try {
+          snapshot = await buildPublicSnapshot(termination.beforeState);
+        } catch {
+          snapshot = null;
+        }
+      }
+      if (!snapshot) snapshot = await bestEffortPublicSnapshot();
       return {
         ok: false,
         code: 'still-running',
         message: 'The service is still running after the stop request.',
         stillRunning: true,
-        snapshot,
+        ...(snapshot ? { snapshot } : {}),
       };
     }
 
@@ -2293,21 +2362,42 @@ export function createController({
     if (records.length === 0) return;
     const termination = await terminateManagedRecords(records);
     if (!termination.ok) return;
-    if (termination.confirmed) {
-      markManagedGone(records);
+    if (termination.beforeState) {
+      if (termination.confirmed) {
+        markManagedGone(records);
+        return;
+      }
+      const survivors = new Set(
+        remainingFromControl(termination.final, termination.pids),
+      );
+      for (const record of records) {
+        const tree = new Set(
+          collectManagedPids([record], termination.beforeState),
+        );
+        const stubborn = [...tree].filter((pid) => survivors.has(pid));
+        if (stubborn.length === 0) {
+          markManagedGone([record]);
+        }
+      }
       return;
     }
+    // Scanner-failure fallback: only live direct child handles were proven
+    // and signalled. A stubborn child stays attached. A record whose last
+    // verified tree had descendants besides the root also stays attached,
+    // because those descendants could not be re-verified or signalled; a
+    // later successful scan decides their fate instead of claiming them gone.
     const survivors = new Set(
       remainingFromControl(termination.final, termination.pids),
     );
     for (const record of records) {
-      const tree = new Set(
-        collectManagedPids([record], termination.beforeState),
+      const livePid = liveManagedChildPid(record);
+      if (livePid !== null && survivors.has(livePid)) continue;
+      const known =
+        record.knownTree instanceof Map ? [...record.knownTree.keys()] : [];
+      const descendants = known.filter(
+        (pid) => pid !== record.pid && pid !== livePid,
       );
-      const stubborn = [...tree].filter((pid) => survivors.has(pid));
-      if (stubborn.length === 0) {
-        markManagedGone([record]);
-      }
+      if (descendants.length === 0) markManagedGone([record]);
     }
   }
 

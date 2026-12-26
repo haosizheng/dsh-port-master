@@ -829,3 +829,44 @@ test('inferRecipeFromService works with a named process record that only has pid
   assert.equal(result.ok, true);
   assert.deepEqual(result.recipe.argv, ['node', 'server.js']);
 });
+
+test('inferRecipeFromService saves the launch root cwd rather than a listener subdirectory cwd', () => {
+  const MONO = '/Users/me/projects/mono';
+  const WEB = '/Users/me/projects/mono/web';
+  const service = makeService({
+    cwd: WEB,
+    launchCwd: MONO,
+    command: 'npm run dev',
+    primaryPort: 5173,
+    ports: [5173],
+  });
+  const serviceBefore = structuredClone(service);
+
+  const result = inferRecipeFromService(
+    service,
+    makeProcess('npm run dev'),
+    { now: NOW },
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(result.recipe.cwd, MONO);
+  assert.deepEqual(result.recipe.argv, ['npm', 'run', 'dev']);
+  assert.equal(result.recipe.port, 5173);
+  assert.deepEqual(service, serviceBefore);
+});
+
+test('inferRecipeFromService ignores an unusable launchCwd and keeps the service cwd', () => {
+  const service = makeService({
+    cwd: CWD,
+    launchCwd: 'relative/not-absolute',
+    command: 'npm run dev',
+  });
+  const result = inferRecipeFromService(
+    service,
+    makeProcess('npm run dev'),
+    { now: NOW },
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(result.recipe.cwd, CWD);
+});

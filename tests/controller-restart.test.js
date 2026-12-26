@@ -1747,3 +1747,273 @@ test('recent recipes expose honest canRestart reasons for missing, unreadable, i
   assert.equal(byId.get(alternativeRecipe.id).canRestart, true);
   assert.equal(byId.get(alternativeRecipe.id).reason, null);
 });
+
+// --- final fix wave: launch-root cwd, dispose fallback, nonfatal save warning --
+
+test('external service stop saves the launch root cwd and restart runs there when listener cwd differs', async (t) => {
+  const { project: mono } = await makeProject(t, 'mono');
+  const web = path.join(mono, 'web');
+  await mkdir(web);
+  const world = createWorld();
+  const store = createFakeStore();
+  addService(world, {
+    pid: 6000,
+    cwd: mono,
+    command: 'npm run dev',
+    executable: '/usr/local/bin/npm',
+    ports: [],
+  });
+  addService(world, {
+    pid: 6010,
+    ppid: 6000,
+    cwd: web,
+    command: `${NODE} server.js`,
+    ports: [4100],
+  });
+  const { controller, spawn } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      onSpawn({ pid }) {
+        addService(world, {
+          pid,
+          cwd: mono,
+          ports: [4100],
+          startedAt: NOW - 1000 + pid,
+        });
+      },
+    },
+  });
+
+  const before = await controller.getSnapshot();
+  assert.equal(before.services.length, 1);
+  assert.equal(before.services[0].url, 'http://localhost:4100');
+  assert.equal(before.services[0].source, 'external');
+  assert.equal(before.services[0].detail.cwd, web, 'display may keep the listener project folder');
+
+  const stopped = await controller.stopService({
+    targetId: before.services[0].targetId,
+  });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.restartSaved, true);
+  assert.equal(store.items.length, 1);
+  assert.equal(store.items[0].cwd, mono, 'recipe must record the launch root cwd');
+  assert.deepEqual(store.items[0].argv, ['npm', 'run', 'dev']);
+  assert.equal(store.items[0].port, 4100);
+
+  const restarted = await controller.restartRecipe({ recipeId: store.items[0].id });
+  assert.equal(restarted.ok, true);
+  assert.equal(restarted.requestedPort, 4100);
+  assert.equal(restarted.actualPort, 4100);
+  assert.equal(spawn.calls.length, 1);
+  assert.equal(spawn.calls[0].options.cwd, mono, 'restart must run in the launch root');
+  assert.deepEqual(spawn.calls[0].args, ['run', 'dev']);
+  assert.equal(world.processes.has(6000), false, 'old npm root was stopped');
+  assert.equal(world.processes.has(6010), false, 'old listener was stopped');
+
+  await controller.dispose();
+});
+
+test('dispose still terminates a live managed child when the scanner fails and never signals an unverified recycled pid', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const control = createFakeControl(world);
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [4100],
+          startedAt: NOW - 1000,
+        });
+        addService(world, {
+          pid: 5001,
+          ppid: 5000,
+          cwd: project,
+          command: `${NODE} worker.js`,
+          startedAt: NOW - 900,
+        });
+      },
+    },
+  });
+
+  const started = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(started.ok, true);
+  const snapshot = await controller.getSnapshot();
+  assert.equal(snapshot.services.length, 1);
+  assert.equal(world.processes.has(5001), true);
+
+  // The tracked descendant exits and its PID is immediately reused by a
+  // stranger. A fresh scan would reject that PID; the fallback must too.
+  world.removePids([5001]);
+  world.addProcess(
+    proc(5001, 1, {
+      startedAt: NOW - 50,
+      command: '/usr/bin/unrelated',
+      executable: '/usr/bin/unrelated',
+    }),
+    project,
+  );
+  world.scanner.scan = async () => {
+    const error = new Error('lsof timed out');
+    error.code = 'SCAN_LSOF_FAILED';
+    throw error;
+  };
+
+  await controller.dispose();
+
+  assert.deepEqual(
+    control.calls.flatMap((call) => call.pids),
+    [5000],
+    'only the live direct child handle may be signalled without a scan',
+  );
+  assert.equal(control.calls.some((call) => call.pids.includes(5001)), false);
+  assert.equal(world.processes.has(5000), false, 'live managed child is still terminated');
+  assert.equal(world.processes.has(5001), true, 'recycled unverified pid must not be touched');
+});
+
+test('cancelStart during a scanner failure terminates the live starting child and reports the unverified stop honestly', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const control = createFakeControl(world);
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 200, stopGraceMs: 50 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [],
+          startedAt: NOW - 1000,
+        });
+      },
+    },
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.code, 'startup-timeout');
+  const healthyScan = world.scanner.scan.bind(world.scanner);
+  world.scanner.scan = async () => {
+    const error = new Error('ps failed');
+    error.code = 'SCAN_PS_FAILED';
+    throw error;
+  };
+
+  const cancelled = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.code, 'stop-unconfirmed');
+  assert.deepEqual(control.calls.flatMap((call) => call.pids), [5000]);
+  assert.equal(world.processes.has(5000), false, 'the live starting child is still terminated');
+
+  // Without a verification scan the record is not declared gone or recent.
+  world.scanner.scan = healthyScan;
+  const after = await controller.getSnapshot();
+  assert.equal(after.recent.some((entry) => entry.recipeId === recipe.id), false);
+  assert.equal(after.starting.some((entry) => entry.recipeId === recipe.id), true);
+  await controller.dispose();
+});
+
+test('restartRecipe reports a nonfatal warning when the updated recipe cannot be persisted after a port fallback', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4100] });
+  const store = createFakeStore([recipe]);
+  const persist = store.upsert.bind(store);
+  let failWrites = true;
+  store.upsert = async (entry) => {
+    if (failWrites) {
+      store.calls.upsert.push(cloneRecipe(entry));
+      const error = new Error('disk full');
+      error.code = 'recipe-store-write-failed';
+      throw error;
+    }
+    return persist(entry);
+  };
+  const { controller } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [4101],
+          startedAt: NOW - 1000,
+        });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true, 'the service did start; the save failure is nonfatal');
+  assert.equal(result.requestedPort, 4101);
+  assert.equal(result.actualPort, 4101);
+  assert.equal(result.recipeSaved, false, 'persisting the updated recipe did not succeed');
+  assert.deepEqual(result.recipeSaveWarning, {
+    code: 'recipe-store-write-failed',
+    message:
+      'The service started, but the saved launch method and port could not be updated.',
+  });
+  assert.equal(result.service.url, 'http://localhost:4101');
+  assert.equal(
+    result.snapshot.services.some(
+      (service) => service.url === 'http://localhost:4101' && service.source === 'managed',
+    ),
+    true,
+  );
+  assert.equal(store.items[0].port, 4100, 'the persisted recipe still has the old port');
+  assert.equal(store.calls.upsert.length, 1);
+  assert.equal(store.calls.upsert[0].port, 4101, 'the attempted update carried the new port');
+  assert.equal(world.processes.has(7000), true, 'the occupant on the old port is untouched');
+  assert.equal(world.processes.has(5000), true, 'the restarted service is running');
+  failWrites = false;
+  await controller.dispose();
+});
+
+test('restartRecipe reports a nonfatal warning when recipe storage cannot update recipes at all', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const baseStore = createFakeStore([recipe]);
+  const store = {
+    load: baseStore.load.bind(baseStore),
+    list: baseStore.list.bind(baseStore),
+    remove: baseStore.remove.bind(baseStore),
+  };
+  const { controller } = setup({
+    world,
+    store,
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: 4100 }),
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.actualPort, 4100);
+  assert.equal(result.recipeSaved, false);
+  assert.deepEqual(result.recipeSaveWarning, {
+    code: 'recipe-store-unavailable',
+    message:
+      'The service started, but recipe storage is unavailable, so the new launch method and port could not be saved.',
+  });
+  assert.equal(result.service.url, 'http://localhost:4100');
+  await controller.dispose();
+});

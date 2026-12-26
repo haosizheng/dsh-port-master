@@ -668,7 +668,16 @@ export function inferRecipeFromService(service, rootProcess, options = {}) {
   if (!service || typeof service !== 'object') {
     return { ok: false, reason: 'ambiguous-command' };
   }
-  const cwd = normalizeCwd(service.cwd);
+  // A service's displayed cwd is listener-first, which may be a subdirectory
+  // (for example Vite under mono/web). The recipe must run where the launch
+  // root actually ran, so prefer the separately recorded launch root cwd and
+  // fall back to service.cwd only when no usable root cwd was recorded.
+  const launchCwd =
+    typeof service.launchCwd === 'string' && service.launchCwd.length > 0
+      ? service.launchCwd
+      : null;
+  let cwd = launchCwd === null ? null : normalizeCwd(launchCwd);
+  if (!cwd) cwd = normalizeCwd(service.cwd);
   if (!cwd) return { ok: false, reason: 'cwd-missing' };
   if (!isValidPort(service.primaryPort)) return { ok: false, reason: 'invalid-input' };
   if (!rootProcess || typeof rootProcess !== 'object') {

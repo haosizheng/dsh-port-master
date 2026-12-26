@@ -507,3 +507,59 @@ test('client.js parses as JavaScript and the docs directory has no detail docume
     'docs should not contain shipped detail pages in V1',
   );
 });
+
+test('page shell adds the DSH macOS frame top clearance to its top padding', () => {
+  const source = read('client.js');
+  const css = extractCss(source);
+  const shellRule = cssRuleBody(css, '.port-master .pm-shell');
+  assert.ok(shellRule, 'client CSS should define the .pm-shell layout rule');
+  assert.match(
+    shellRule,
+    /padding:\s*calc\(28px \+ var\(--dsh-frame-top-clearance,\s*0px\)\)\s+clamp\(16px,\s*4vw,\s*40px\)\s+48px\s*;/,
+    'top padding must keep 28px and add the host clearance with a 0px fallback',
+  );
+});
+
+test('stop confirmation discloses every address and restart success surfaces a recipe save warning', () => {
+  const source = read('client.js');
+  const css = extractCss(source);
+  const dictionaries = extractRuntimeDictionaries(source);
+
+  for (const locale of ['zh', 'en']) {
+    const dictionary = dictionaries[locale];
+    assert.match(dictionary['stop.body'], /\{urls\}/, `${locale} stop.body lists the full address set`);
+    assert.match(dictionary['stop.forceBody'], /\{urls\}/, `${locale} force confirmation lists the full address set`);
+    assert.doesNotMatch(dictionary['stop.body'], /\{url\}/, `${locale} stop.body must not use the single-url placeholder`);
+    assert.ok(dictionary['list.separator'].length > 0);
+    assert.ok(dictionary['status.restartedNotSaved'].length > 0);
+  }
+  assert.equal(dictionaries.zh['list.separator'], '、');
+  assert.equal(dictionaries.en['list.separator'], ', ');
+  assert.match(dictionaries.zh['status.restartedNotSaved'], /未能保存/);
+  assert.match(dictionaries.en['status.restartedNotSaved'], /could not be saved/);
+
+  // The dialog derives all addresses from the confirmed service snapshot
+  // (not from a single url field) and passes them to both confirmation stages.
+  assert.match(source, /function stopAddressesOf\s*\(service\)/);
+  assert.match(source, /const extras = extraPortsOf\(service\);/);
+  assert.match(source, /const addresses = stopAddressesOf\(service\);/);
+  assert.match(
+    source,
+    /const urls =\s*addresses\.length > 0 \? addresses\.join\(t\(['"]list\.separator['"]\)\) : t\(['"]value\.unknown['"]\)/,
+  );
+  assert.match(source, /t\(['"]stop\.body['"],\s*\{\s*urls,/);
+  assert.match(source, /t\(['"]stop\.forceBody['"],\s*\{\s*project,\s*urls\s*\}\)/);
+
+  // Restart success keeps its success wording and adds a localized warning
+  // only when the controller reports a structured recipe save warning.
+  assert.match(source, /function restartSuccessStatus\s*\(result\)/);
+  assert.match(source, /isRecord\(result\.recipeSaveWarning\)/);
+  assert.match(source, /tone:\s*['"]warning['"]/);
+  assert.match(source, /detailKey:\s*['"]status\.restartedNotSaved['"]/);
+  assert.match(source, /setStatus\(restartSuccessStatus\(result\)\)/);
+  assert.match(source, /status\.tone === ['"]warning['"]/);
+  assert.match(source, /status\.detailKey\s*\?/, 'status rendering should show the warning detail line');
+  const warningRule = cssRuleBody(css, '.port-master .pm-status-warning');
+  assert.ok(warningRule, 'warning status should have its own left accent rule');
+  assert.match(warningRule, /border-left-color:\s*var\(--dsw-alias-state-warn-primary\)\s*;/);
+});

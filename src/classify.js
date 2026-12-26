@@ -1038,6 +1038,12 @@ export function buildServiceSnapshot(input = {}) {
       continue;
     }
 
+    // The launch root's own cwd is what a restart must run in (for example
+    // `npm run dev` at the monorepo root launches Vite in `mono/web`). Keep
+    // the listener-first choice as the display cwd, but record the root cwd
+    // separately for recipe inference.
+    const rootCwdRaw = cwdOf(rootPid);
+    const rootCwd = normalizePath(rootCwdRaw);
     const cwdOrder = [];
     for (const listener of orderedListeners) cwdOrder.push(listener.pid);
     cwdOrder.push(rootPid, ...groupPids);
@@ -1153,6 +1159,7 @@ export function buildServiceSnapshot(input = {}) {
       rootPid,
       pids: groupPids,
       cwd,
+      launchCwd: rootCwd ?? cwd,
       projectName,
       framework,
       ports,
