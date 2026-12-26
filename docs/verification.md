@@ -500,138 +500,6 @@ cleanup); `node --check client.js`, `node --check src/controller.js` and
 - No real DSH profile install or installed-GUI verification was performed in
   this round; those remain pending explicit user approval and are not claimed.
 
-## UX copy and accessibility fix round after installed-UI review (2026-12-26)
-
-Scope: six should-fix findings and two minor accessibility polish items from
-the independent review of the installed-UI screenshots (screenshots 01–13;
-the review had no blocking finding). Commits `693fb9d` (`fix: polish Port
-Master UX copy and accessibility`) and `179be65` (`fix: explain port changes
-using the saved start method port`) on `feature/port-master-v1`, on top of
-`7e21c65`. Changed: `client.js`, `locale/en.json`, `locale/zh.json`,
-`README.md`, `tests/client-logic.test.js`, `tests/client-static.test.js` and
-this record. No `src/`, `index.js`, manifest, dependency, profile or install
-changes; no CUA or live-DSH recheck was performed in this round.
-
-### Findings → fixes → coverage
-
-1. **English plurals.** Added a pure `pluralKey(base, count)` helper that
-   chooses `.one` or `.other`, and a singular/plural key pair in both
-   dictionaries for `header.ignored`, `duration.minutes|hours|days`,
-   `time.secondsAgo|minutesAgo|hoursAgo|daysAgo` and `card.extraPorts`.
-   English now reads `1 minute`, `about 1 hour`, `about 1 day`,
-   `1 day ago`, `1 other local program is not shown.` and `Also uses port
-   5174` (plural `Also uses ports 5174 · 5175`); Chinese keeps its existing
-   wording under both keys. `formatDuration`, `timeAgo`, the ignored-count
-   notice and the extra-ports line choose copy through `pluralKey`.
-   Coverage: logic test "counted English durations, relative times, and
-   ignored counts have singular forms"; static test "every counted duration,
-   relative time, and ignored count has both plural keys".
-2. **Changed-port explanation.** `restartSuccessStatus(result, savedPort)`
-   now returns a `details` array. `restartExpectedPort` uses the clicked
-   Recently stopped entry's saved port (`entry.port`) when it is a valid
-   port, falling back to `result.requestedPort`; when the valid observed
-   `actualPort` differs, a `status.restartedPortChanged` detail names the
-   expected port and the URL produced only by `actualUrlFromResult` (never
-   the requested/expected port). A `recipeSaveWarning` adds
-   `status.restartedNotSaved` to the same array, so both explanations stay
-   visible. `StatusNotice` renders each detail as its own
-   `.pm-status-detail` paragraph inside the existing `role="status"`
-   region. `confirmRestart` passes `entry.port`.
-   - Important live-flow detail: in the controller's real port-change flow
-     `requestedPort === actualPort` because the controller selects the new
-     target port (`e2e-smoke` prints `requested=59082 actual=59082
-     original=59081`). The review's 55642→55643 case is therefore detected
-     from the recent entry's saved `port`; `requestedPort` remains the
-     fallback when no saved port is supplied. Same-port success remains the
-     brief `status.restarted` message with no details.
-   - Coverage: logic tests for same port, requested/actual mismatch,
-     snapshot-derived and port-only observed addresses, the saved-port live
-     flow (including invalid saved port fallback), and changed-port plus
-     save-warning; static test checks the helper, `entry.port` call site,
-     observed-URL params and both rendered detail paths. The existing
-     `detailKey` stop-result path is unchanged.
-3. **Restart expectation before stopping.** `stop.note` is now "Port Master
-   will try to remember how to start this. If it can’t be saved (for example,
-   the command contains sensitive information), you won’t be able to restart
-   it here after stopping." / "端口管家会尝试记住这次启动方式。若无法保存（例如
-   命令含敏感信息），结束后将不能在这里重新开启。" It is rendered in both
-   the initial and force confirmation stages. The force body says "after a
-   short wait" / "等待几秒后" and no longer uses "grace period" / "宽限期".
-   Coverage: static test "save-safety copy is explicit and forgetting names
-   the saved start method".
-4. **Plain language in primary, safety and error copy.** English dictionary
-   values no longer contain `recipe`, `listener`, `grace`, `handle(s)` or
-   `argv`; Chinese values no longer contain 监听 / 宽限期 / 日志尾部 / 句柄 /
-   环境变量 / 启动记录存储. Examples: `header.ignored` → "other local
-   programs" / "其他本地程序"; `card.extraPorts` → "Also uses port …" /
-   "还占用端口：…"; `logs.show` → "View log" / "查看日志"; "Recipe storage"
-   → "Saved start methods"; `stop.forceBody` → "after a short wait" /
-   "等待几秒后". Keys and error mappings are unchanged; both dictionaries
-   still have identical key sets. Coverage: the dictionary-value scan in the
-   static plural test plus targeted copy assertions above.
-5. **Benefit-first metadata and English README guide.** `locale/en.json` and
-   `locale/zh.json` `meta.description` are now four sentences each and cover
-   local websites/services, address and memory, confirmation, reopening a
-   saved service with the address actually found, macOS only, no automatic
-   stopping of other services/starting, and that model tools can check ports
-   but cannot stop or start services. They no longer say "read-only model
-   tools", "cleaned up automatically", "handle", "environment variables" or
-   "log excerpts". `README.md` gains a substantive `## English` guide
-   (Overview; Install and use; Safety and limits; Configuration; Data and
-   privacy; Verification and removal) before the existing Chinese reference,
-   with the safety limits and warnings retained. The top install-status line
-   was left unchanged because the live GUI recheck is pending; the controller
-   will update it after reinstalling/reloading and rechecking.
-   Coverage: the rewritten locale metadata static test (2–4 sentences, length
-   bounds, banned jargon, required claims) and README checks for the English
-   headings, warnings, config fields, data path and placement before `## 安装`.
-6. **Forget names its object.** Trigger/progress/confirmation copy is now
-   "Forget start method" / "忘记启动方式" (and "Forgetting start method…" /
-   "正在删除启动方式…"). The dialog title, body and success result say the
-   saved start method is deleted and the service cannot be reopened here
-   afterward. Cancel still gets `data-autofocus`; the shared Modal keyboard
-   and focus logic is unchanged. Coverage: static copy assertions; existing
-   dialog/focus static checks still pass.
-7. **Accessibility polish.** Each per-card action has a project-aware
-   `aria-label` while the visible label stays plain: `card.stopLabel`
-   ("Stop service for “{project}”" / "结束「{project}」的服务"),
-   `starting.cancelLabel`, `recent.restartLabel`, `recent.forgetLabel`.
-   The Details and log disclosure summaries now have `min-height: 36px` and
-   `padding: 8px 2px`, leaving the native `<summary>` marker and keyboard
-   behavior intact. Coverage: static test "per-card action labels include
-   their project and disclosure targets have room", plus the existing focus
-   and dialog contract tests.
-
-### Test counts and observed results
-
-Test count grew **303 → 309 (+6)**: `tests/client-logic.test.js` 2 → 5 (+3)
-and `tests/client-static.test.js` 13 → 16 (+3). No other suite changed.
-Observed red before implementation: the new logic tests failed with
-`pluralKey is not defined` and with the old single `detailKey` result shape;
-after implementing, both client test files pass (21/21).
-
-| Runtime | Exact command | Observed on `179be65` (macOS / darwin) |
-| --- | --- | --- |
-| PATH Node 20.18.3 | `npm test` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 4291.0 ms (includes the real macOS e2e test) |
-| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 3874.3 ms |
-| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3823 ms, ports 59081/59082, `port change: requested=59082 actual=59082 original=59081`, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
-| PATH Node 20.18.3 | `node --check client.js`; `git diff --check` | exit 0; no syntax or whitespace errors |
-
-The e2e smoke's `requested=59082 actual=59082 original=59081` line is why the
-saved recent-entry port (not only `requestedPort`) is needed for the live
-changed-port explanation. No live installed-UI recheck was performed here:
-the screenshots and final live verification after this change are the
-controller's responsibility. Static and pure-function tests do not prove
-rendered visual appearance, real focus behavior, or the final installed DSH
-theme result.
-
-Re-run after this record was added (code unchanged, docs-only tree):
-Node 20 `npm test` 309/309 pass, 4782.9 ms; Electron Node 24 full suite
-309/309 pass, 4021.4 ms; `node scripts/e2e-smoke.mjs` PASS, 3900 ms
-(ports 59942/59943, `port change: requested=59943 actual=59943
-original=59942`, `disposed=true fixturesGone=true portsFree=true
-forcedKills=0`); `node --check client.js` and `git diff --check` exit 0.
-
 ## Post-review installation (user-approved) — GUI verification still pending
 
 After the residual re-review passed with no open code findings, the user
@@ -778,3 +646,192 @@ cleanup); `node --check client.js`, `node --check src/controller.js` and
   records attached rather than claiming cleanup without proof.
 - No real DSH profile install or installed-GUI verification was performed in
   this round; those remain pending explicit user approval and are not claimed.
+
+## UX copy and accessibility fix round after installed-UI review (2026-12-26)
+
+Scope: six should-fix findings and two minor accessibility polish items from
+the independent review of the installed-UI screenshots (screenshots 01–13;
+the review had no blocking finding). Commits `693fb9d` (`fix: polish Port
+Master UX copy and accessibility`) and `179be65` (`fix: explain port changes
+using the saved start method port`) on `feature/port-master-v1`, on top of
+`7e21c65`. Changed: `client.js`, `locale/en.json`, `locale/zh.json`,
+`README.md`, `tests/client-logic.test.js`, `tests/client-static.test.js` and
+this record. No `src/`, `index.js`, manifest, dependency, profile or install
+changes; no CUA or live-DSH recheck was performed in this round.
+
+### Findings → fixes → coverage
+
+1. **English plurals.** Added a pure `pluralKey(base, count)` helper that
+   chooses `.one` or `.other`, and a singular/plural key pair in both
+   dictionaries for `header.ignored`, `duration.minutes|hours|days`,
+   `time.secondsAgo|minutesAgo|hoursAgo|daysAgo` and `card.extraPorts`.
+   English now reads `1 minute`, `about 1 hour`, `about 1 day`,
+   `1 day ago`, `1 other local program is not shown.` and `Also uses port
+   5174` (plural `Also uses ports 5174 · 5175`); Chinese keeps its existing
+   wording under both keys. `formatDuration`, `timeAgo`, the ignored-count
+   notice and the extra-ports line choose copy through `pluralKey`.
+   Coverage: logic test "counted English durations, relative times, and
+   ignored counts have singular forms"; static test "every counted duration,
+   relative time, and ignored count has both plural keys".
+2. **Changed-port explanation.** `restartSuccessStatus(result, savedPort)`
+   now returns a `details` array. `restartExpectedPort` uses the clicked
+   Recently stopped entry's saved port (`entry.port`) when it is a valid
+   port, falling back to `result.requestedPort`; when the valid observed
+   `actualPort` differs, a `status.restartedPortChanged` detail names the
+   expected port and the URL produced only by `actualUrlFromResult` (never
+   the requested/expected port). A `recipeSaveWarning` adds
+   `status.restartedNotSaved` to the same array, so both explanations stay
+   visible. `StatusNotice` renders each detail as its own
+   `.pm-status-detail` paragraph inside the existing `role="status"`
+   region. `confirmRestart` passes `entry.port`.
+   - Important live-flow detail: in the controller's real port-change flow
+     `requestedPort === actualPort` because the controller selects the new
+     target port (`e2e-smoke` prints `requested=59082 actual=59082
+     original=59081`). The review's 55642→55643 case is therefore detected
+     from the recent entry's saved `port`; `requestedPort` remains the
+     fallback when no saved port is supplied. Same-port success remains the
+     brief `status.restarted` message with no details.
+   - Coverage: logic tests for same port, requested/actual mismatch,
+     snapshot-derived and port-only observed addresses, the saved-port live
+     flow (including invalid saved port fallback), and changed-port plus
+     save-warning; static test checks the helper, `entry.port` call site,
+     observed-URL params and both rendered detail paths. The existing
+     `detailKey` stop-result path is unchanged.
+3. **Restart expectation before stopping.** `stop.note` is now "Port Master
+   will try to remember how to start this. If it can’t be saved (for example,
+   the command contains sensitive information), you won’t be able to restart
+   it here after stopping." / "端口管家会尝试记住这次启动方式。若无法保存（例如
+   命令含敏感信息），结束后将不能在这里重新开启。" It is rendered in both
+   the initial and force confirmation stages. The force body says "after a
+   short wait" / "等待几秒后" and no longer uses "grace period" / "宽限期".
+   Coverage: static test "save-safety copy is explicit and forgetting names
+   the saved start method".
+4. **Plain language in primary, safety and error copy.** English dictionary
+   values no longer contain `recipe`, `listener`, `grace`, `handle(s)` or
+   `argv`; Chinese values no longer contain 监听 / 宽限期 / 日志尾部 / 句柄 /
+   环境变量 / 启动记录存储. Examples: `header.ignored` → "other local
+   programs" / "其他本地程序"; `card.extraPorts` → "Also uses port …" /
+   "还占用端口：…"; `logs.show` → "View log" / "查看日志"; "Recipe storage"
+   → "Saved start methods"; `stop.forceBody` → "after a short wait" /
+   "等待几秒后". Keys and error mappings are unchanged; both dictionaries
+   still have identical key sets. Coverage: the dictionary-value scan in the
+   static plural test plus targeted copy assertions above.
+5. **Benefit-first metadata and English README guide.** `locale/en.json` and
+   `locale/zh.json` `meta.description` are now four sentences each and cover
+   local websites/services, address and memory, confirmation, reopening a
+   saved service with the address actually found, macOS only, no automatic
+   stopping of other services/starting, and that model tools can check ports
+   but cannot stop or start services. They no longer say "read-only model
+   tools", "cleaned up automatically", "handle", "environment variables" or
+   "log excerpts". `README.md` gains a substantive `## English` guide
+   (Overview; Install and use; Safety and limits; Configuration; Data and
+   privacy; Verification and removal) before the existing Chinese reference,
+   with the safety limits and warnings retained. The top install-status line
+   was left unchanged because the live GUI recheck is pending; the controller
+   will update it after reinstalling/reloading and rechecking.
+   Coverage: the rewritten locale metadata static test (2–4 sentences, length
+   bounds, banned jargon, required claims) and README checks for the English
+   headings, warnings, config fields, data path and placement before `## 安装`.
+6. **Forget names its object.** Trigger/progress/confirmation copy is now
+   "Forget start method" / "忘记启动方式" (and "Forgetting start method…" /
+   "正在删除启动方式…"). The dialog title and body say the saved start method
+   is deleted and the service cannot be reopened here afterward; the success
+   result says the same (its consequence was added by the scoped correction
+   commit `b8e9a02`, after a scoped review found it missing). Cancel still
+   gets `data-autofocus`; the shared Modal keyboard and focus logic is
+   unchanged. Coverage: static copy assertions; existing dialog/focus static
+   checks still pass.
+7. **Accessibility polish.** Each per-card action has a project-aware
+   `aria-label` while the visible label stays plain: `card.stopLabel`
+   ("Stop service for “{project}”" / "结束「{project}」的服务"),
+   `starting.cancelLabel`, `recent.restartLabel`, `recent.forgetLabel`.
+   The Details and log disclosure summaries now have `min-height: 36px` and
+   `padding: 8px 2px`, leaving the native `<summary>` marker and keyboard
+   behavior intact. Coverage: static test "per-card action labels include
+   their project and disclosure targets have room", plus the existing focus
+   and dialog contract tests.
+
+### Test counts and observed results
+
+Test count grew **303 → 309 (+6)**: `tests/client-logic.test.js` 2 → 5 (+3)
+and `tests/client-static.test.js` 13 → 16 (+3). No other suite changed.
+Observed red before implementation: the new logic tests failed with
+`pluralKey is not defined` and with the old single `detailKey` result shape;
+after implementing, both client test files pass (21/21).
+
+| Runtime | Exact command | Observed on `179be65` (macOS / darwin) |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 4291.0 ms (includes the real macOS e2e test) |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 3874.3 ms |
+| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3823 ms, ports 59081/59082, `port change: requested=59082 actual=59082 original=59081`, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| PATH Node 20.18.3 | `node --check client.js`; `git diff --check` | exit 0; no syntax or whitespace errors |
+
+The e2e smoke's `requested=59082 actual=59082 original=59081` line is why the
+saved recent-entry port (not only `requestedPort`) is needed for the live
+changed-port explanation. No live installed-UI recheck was performed here:
+the screenshots and final live verification after this change are the
+controller's responsibility. Static and pure-function tests do not prove
+rendered visual appearance, real focus behavior, or the final installed DSH
+theme result.
+
+Re-run after this record was added (code unchanged, docs-only tree):
+Node 20 `npm test` 309/309 pass, 4782.9 ms; Electron Node 24 full suite
+309/309 pass, 4021.4 ms; `node scripts/e2e-smoke.mjs` PASS, 3900 ms
+(ports 59942/59943, `port change: requested=59943 actual=59943
+original=59942`, `disposed=true fixturesGone=true portsFree=true
+forcedKills=0`); `node --check client.js` and `git diff --check` exit 0.
+
+## Scoped UX copy corrections after review (2026-12-26)
+
+A scoped review of the UX copy round confirmed findings 1–5 and both
+accessibility polish items addressed, with no Important regression. It found
+finding 6 incomplete (the post-forget success status omitted the consequence)
+and raised two wording-accuracy issues plus one test-guard threshold. Fix
+commit `b8e9a02` (`fix: complete forget consequence and port wording
+accuracy`) on top of `780a2c5`; only `client.js`, `README.md`,
+`tests/client-static.test.js` and this record changed. No backend, API,
+manifest, profile or install changes; no CUA or live-DSH recheck.
+
+- `status.forgot` now carries the consequence in both languages: zh
+  "已删除「{project}」的启动方式，之后不能在这里重新开启这项服务。"; en
+  "Deleted the saved start method for “{project}”. You can’t reopen this
+  service here afterward." The static copy test now requires both the
+  deletion wording and the cannot-reopen-here consequence. The finding 6
+  entry above was completed by this commit.
+- `status.restartedPortChanged` now says the port "was unavailable" /
+  "当时不可用" instead of "was in use" / "当时被占用". The controller can skip
+  a saved port because it is configured-protected, low, a DSH port, or a
+  failed probe, not only because a listener occupies it; the broader wording
+  is truthful in every skip case. The English and Chinese README mentions
+  were updated to match, and the static copy assertions now require the new
+  wording.
+- The README English overview no longer implies Port Master never ends
+  anything without confirmation. It now says it never ends a service started
+  another way without confirmation, never stops unrelated services, only
+  cleans up services it started itself when the plugin is disabled or DSH
+  exits normally, and never starts anything unless asked. The static test
+  requires the corrected wording and rejects the old absolute sentence. The
+  Force-stop text is unchanged (it remains accurate).
+- The disclosure hit-target static threshold now requires `min-height: 36px`
+  to match the CSS, instead of the previous `>= 32px` guard.
+
+Observed red before these copy fixes: the strengthened `client-static`
+assertions failed in "README explains install, usage, safety, limits,
+configuration, data path, verification, and removal", "stop confirmation
+discloses every address and restart success surfaces a recipe save warning",
+and "save-safety copy is explicit and forgetting names the saved start
+method" on the old README overview, port wording and forget consequence.
+After the fixes: `node --test tests/client-logic.test.js
+tests/client-static.test.js` → **21/21 pass**. The test count remains
+**309** (assertions were strengthened; no new cases).
+
+| Runtime | Exact command | Observed on `b8e9a02` (macOS / darwin) |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 4700.6 ms (includes the real macOS e2e test) |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **309 tests, 309 pass, 0 fail, 0 skipped**, exit 0, 4118.2 ms |
+| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `PASS`, 4008 ms, ports 57551/57552, `port change: requested=57552 actual=57552 original=57551`, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| PATH Node 20.18.3 | `node --check client.js`; `git diff --check` | exit 0; no syntax or whitespace errors |
+
+No live installed-UI recheck was performed in this correction round. Static
+and pure-function tests do not prove rendered appearance, real focus or the
+final installed DSH theme result.
