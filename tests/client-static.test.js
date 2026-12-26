@@ -65,6 +65,12 @@ function extractCss(source) {
   return match[1];
 }
 
+function cssRuleBody(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+  return match ? match[1] : null;
+}
+
 function extractRuntimeDictionaries(source) {
   const begin = source.indexOf('// Runtime dictionaries: BEGIN');
   const end = source.indexOf('// Runtime dictionaries: END');
@@ -283,6 +289,17 @@ test('client CSS uses only allowed DSH tokens and scoped, accessible, responsive
   assert.match(source, /className\s*:\s*['"]port-master['"]/);
 });
 
+test('page root is its own height-constrained scroll container inside the host main panel', () => {
+  const source = read('client.js');
+  const css = extractCss(source);
+  const rootRule = cssRuleBody(css, '.port-master');
+  assert.ok(rootRule, 'client CSS should define a .port-master root rule');
+  assert.match(rootRule, /(?:^|[\s;])flex:\s*1\s+1\s+auto\s*;/, 'the root should flex to fill the host main panel');
+  assert.match(rootRule, /(?:^|[\s;])min-height:\s*0\s*;/, 'the root must be allowed to shrink inside the flex column');
+  assert.match(rootRule, /(?:^|[\s;])overflow-y:\s*auto\s*;/, 'the root must own the page scroll');
+  assert.doesNotMatch(rootRule, /min-height:\s*100%/, 'height:100% minimum would let long content grow past the panel');
+});
+
 test('client implements polling visibility, abort cleanup, dialogs, confirmations, and result handling', () => {
   const source = read('client.js');
   assert.match(source, new RegExp(`const API_BASE = ['"]${API_BASE}['"]`));
@@ -330,6 +347,44 @@ test('client implements polling visibility, abort cleanup, dialogs, confirmation
   assert.match(source, /formatMemory\s*\(\s*service\.memoryMb/);
   assert.match(source, /formatDuration\s*\(/);
   assert.match(source, /timeAgo\s*\(/);
+});
+
+test('stop/restart result branches and dialog focus fallback are explicit', () => {
+  const source = read('client.js');
+  assert.match(
+    source,
+    /detailKey:\s*reasonCopyKey\(result\.restartUnavailableReason\)/,
+    'unsaved stop results should surface the mapped restartUnavailableReason',
+  );
+  assert.match(source, /status\.detailKey\s*\?/, 'status rendering should show the localized detail line');
+  assert.match(source, /if \(result\.code === 'startup-timeout'\)/, 'only startup-timeout is the still-starting restart outcome');
+  assert.doesNotMatch(
+    source,
+    /result\.stillRunning\s*===\s*true/,
+    'generic stillRunning must not override error codes such as scan-failed',
+  );
+  assert.match(source, /function focusIfPossible\s*\(/, 'dialog restoration should use an explicit focus helper');
+  assert.match(source, /fallbackFocusRefs/, 'dialogs should receive surviving fallback focus targets');
+  assert.match(source, /const statusRef = React\.useRef\(null\)/);
+  assert.match(source, /const pageTitleRef = React\.useRef\(null\)/);
+  for (const [code, key] of [
+    ['sensitive-argv', 'reason.sensitive-argv'],
+    ['ambiguous-command', 'reason.ambiguous-command'],
+    ['cwd-missing', 'reason.cwd-missing'],
+    ['cwd-unreadable', 'reason.cwd-unreadable'],
+    ['executable-missing', 'reason.executable-missing'],
+    ['invalid-recipe', 'reason.invalid-recipe'],
+    ['no-port-available', 'reason.no-port-available'],
+    ['recipe-store-unavailable', 'reason.recipe-store-unavailable'],
+    ['recipe-store-save-failed', 'reason.recipe-store-save-failed'],
+    ['recipe-store-not-retained', 'reason.recipe-store-not-retained'],
+    ['recipe-unavailable', 'reason.recipe-unavailable'],
+  ]) {
+    assert.ok(
+      source.includes(`'${code}': '${key}'`),
+      `controller reason ${code} should map to ${key}`,
+    );
+  }
 });
 
 test('icon.svg is an original, transparent, well-formed 36x36 SVG within the size limit', () => {

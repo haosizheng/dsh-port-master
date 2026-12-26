@@ -577,7 +577,11 @@ window.__ModuleLoader__.load({
     const PAGE_CSS = `
 .port-master {
   box-sizing: border-box;
-  min-height: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-base);
   font-size: 14px;
@@ -660,7 +664,9 @@ window.__ModuleLoader__.load({
 .port-master .pm-details-summary:focus-visible,
 .port-master .pm-log-summary:focus-visible,
 .port-master .pm-log:focus-visible,
-.port-master .pm-url:focus-visible {
+.port-master .pm-url:focus-visible,
+.port-master .pm-status:focus-visible,
+.port-master .pm-title:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 2px;
 }
@@ -972,6 +978,13 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-label-primary);
   overflow-wrap: anywhere;
 }
+.port-master .pm-status-detail {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
 .port-master .pm-status-success {
   border-left-color: var(--dsw-alias-state-success-primary);
 }
@@ -1223,7 +1236,19 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Modal({ titleId, descriptionId, busy, onCancel, focusKey, children }) {
+    function focusIfPossible(node) {
+      if (typeof document === 'undefined' || !node) return false;
+      if (node === document.body || node === document.documentElement) return false;
+      if (node.isConnected === false || typeof node.focus !== 'function') return false;
+      try {
+        node.focus();
+      } catch {
+        return false;
+      }
+      return document.activeElement === node;
+    }
+
+    function Modal({ titleId, descriptionId, busy, onCancel, focusKey, fallbackFocusRefs, children }) {
       const dialogRef = React.useRef(null);
       const previousFocusRef = React.useRef(null);
       const busyRef = React.useRef(busy);
@@ -1234,13 +1259,13 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         previousFocusRef.current = document.activeElement;
         return () => {
-          const previous = previousFocusRef.current;
-          if (previous && typeof previous.focus === 'function' && previous.isConnected !== false) {
-            try {
-              previous.focus();
-            } catch {
-              // The trigger may have been removed by a refresh; nothing to restore.
-            }
+          if (focusIfPossible(previousFocusRef.current)) return;
+          // The trigger may have disappeared with the snapshot that closed the
+          // dialog. Move focus to a surviving status region or the page heading
+          // instead of letting it fall back to <body>.
+          const fallbacks = Array.isArray(fallbackFocusRefs) ? fallbackFocusRefs : [];
+          for (const ref of fallbacks) {
+            if (ref && focusIfPossible(ref.current)) return;
           }
         };
       }, []);
@@ -1322,7 +1347,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function StopDialog({ t, dialog, now, busy, focusKey, onCancel, onConfirm, onForce }) {
+    function StopDialog({ t, dialog, now, busy, focusKey, fallbackFocusRefs, onCancel, onConfirm, onForce }) {
       const titleId = useDomId('pm-stop-title');
       const descriptionId = useDomId('pm-stop-description');
       const service = isRecord(dialog.service) ? dialog.service : {};
@@ -1343,7 +1368,7 @@ window.__ModuleLoader__.load({
 
       return h(
         Modal,
-        { titleId, descriptionId, busy, onCancel, focusKey },
+        { titleId, descriptionId, busy, onCancel, focusKey, fallbackFocusRefs },
         h('h2', { id: titleId, className: 'pm-dialog-title' }, title),
         h('p', { id: descriptionId, className: 'pm-dialog-text' }, body),
         confirmStage ? h('p', { className: 'pm-dialog-note' }, t('stop.note')) : null,
@@ -1395,6 +1420,7 @@ window.__ModuleLoader__.load({
       busy,
       errorKey,
       focusKey,
+      fallbackFocusRefs,
       onCancel,
       onConfirm,
     }) {
@@ -1402,7 +1428,7 @@ window.__ModuleLoader__.load({
       const descriptionId = useDomId(`pm-${kind}-description`);
       return h(
         Modal,
-        { titleId, descriptionId, busy, onCancel, focusKey },
+        { titleId, descriptionId, busy, onCancel, focusKey, fallbackFocusRefs },
         h('h2', { id: titleId, className: 'pm-dialog-title' }, title),
         h('p', { id: descriptionId, className: 'pm-dialog-text' }, body),
         errorKey ? h('p', { className: 'pm-dialog-error', role: 'alert' }, t(errorKey)) : null,
@@ -1665,16 +1691,21 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function StatusNotice({ status, t }) {
+    function StatusNotice({ status, t, regionRef }) {
       if (!status) return null;
       const tone = status.tone === 'success' ? 'success' : status.tone === 'error' ? 'error' : 'info';
       return h(
         'div',
         {
+          ref: regionRef,
+          tabIndex: -1,
           className: `pm-status pm-status-${tone}`,
           role: tone === 'error' ? 'alert' : 'status',
         },
         h('p', { className: 'pm-status-text' }, t(status.key, status.params)),
+        status.detailKey
+          ? h('p', { className: 'pm-status-detail' }, t(status.detailKey))
+          : null,
         status.logTail ? h(LogTail, { text: status.logTail, t }) : null,
       );
     }
@@ -1706,6 +1737,9 @@ window.__ModuleLoader__.load({
       if (controllersRef.current === null) controllersRef.current = new Set();
       const busyRef = React.useRef(null);
       const refreshRef = React.useRef(null);
+      const statusRef = React.useRef(null);
+      const pageTitleRef = React.useRef(null);
+      const dialogFocusFallbacks = [statusRef, pageTitleRef];
 
       const cancelSnapshotLoad = () => {
         loadSeqRef.current += 1;
@@ -1900,10 +1934,14 @@ window.__ModuleLoader__.load({
           setDialog((previous) =>
             previous && previous.kind === 'stop' ? null : previous,
           );
+          const restartSaved = result.restartSaved === true;
           setStatus({
             tone: 'success',
-            key: result.restartSaved === true ? 'status.stoppedSaved' : 'status.stoppedNotSaved',
+            key: restartSaved ? 'status.stoppedSaved' : 'status.stoppedNotSaved',
             params: { project },
+            ...(restartSaved
+              ? {}
+              : { detailKey: reasonCopyKey(result.restartUnavailableReason) }),
           });
           void refreshSnapshot();
           return;
@@ -1983,12 +2021,14 @@ window.__ModuleLoader__.load({
         }
 
         const logTail = logTailOf(result.logTail);
-        if (result.code === 'startup-timeout' || result.stillRunning === true) {
+        if (result.code === 'startup-timeout') {
           setStatus({ tone: 'info', key: 'status.restartStarting', logTail });
           void refreshSnapshot();
           return;
         }
 
+        // Any other error code stays an error even when the controller marks
+        // the process stillRunning (for example scan-failed). Keep its log tail.
         setStatus({
           tone: 'error',
           key: errorCopyKey(result.code),
@@ -2143,6 +2183,7 @@ window.__ModuleLoader__.load({
           now,
           busy: anyBusy,
           focusKey: `${dialog.stage}:${dialog.errorKey || 'idle'}`,
+          fallbackFocusRefs: dialogFocusFallbacks,
           onCancel: closeDialog,
           onConfirm: () => confirmStop(dialog.service, false),
           onForce: () => confirmStop(dialog.service, true),
@@ -2159,6 +2200,7 @@ window.__ModuleLoader__.load({
           busy: anyBusy,
           errorKey: dialog.errorKey,
           focusKey: `cancel-start:${dialog.errorKey || 'idle'}`,
+          fallbackFocusRefs: dialogFocusFallbacks,
           onCancel: closeDialog,
           onConfirm: () => confirmCancelStart(dialog.entry),
         });
@@ -2174,6 +2216,7 @@ window.__ModuleLoader__.load({
           busy: anyBusy,
           errorKey: dialog.errorKey,
           focusKey: `forget:${dialog.errorKey || 'idle'}`,
+          fallbackFocusRefs: dialogFocusFallbacks,
           onCancel: closeDialog,
           onConfirm: () => confirmForget(dialog.entry),
         });
@@ -2192,7 +2235,11 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'pm-heading' },
-              h('h1', { id: pageTitleId, className: 'pm-title' }, t('page.title')),
+              h(
+                'h1',
+                { id: pageTitleId, ref: pageTitleRef, tabIndex: -1, className: 'pm-title' },
+                t('page.title'),
+              ),
               h('p', { className: 'pm-scan' }, scanLabel),
             ),
             h(
@@ -2243,7 +2290,7 @@ window.__ModuleLoader__.load({
                       h('p', { className: 'pm-status-text' }, t(loadError)),
                     )
                   : null,
-                h(StatusNotice, { status, t }),
+                h(StatusNotice, { status, t, regionRef: statusRef }),
                 ignoredCount > 0
                   ? h(
                       'p',
