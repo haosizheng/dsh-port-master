@@ -2301,6 +2301,27 @@ test('cancelStart fallback verification detects a still-held known owned port af
   );
   assert.equal(held.starting.length, 0, 'an exited root is not shown as starting');
 
+  // A healthy retry while the known owned port is still held must remain
+  // unresolved, must not signal the unrelated holder, and must keep the
+  // retained record/recipe hidden.
+  const retried = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(retried.ok, false, 'healthy retry must stay unresolved while the known port is held');
+  assert.equal(retried.code, 'still-running');
+  assert.equal(retried.stillRunning, true);
+  assert.deepEqual(control.calls.flatMap((call) => call.pids), [5000]);
+  assert.equal(world.processes.has(6000), true, 'retry must not signal the untracked port holder');
+  assert.equal(
+    retried.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'recipe stays hidden during the unresolved healthy retry',
+  );
+  const heldAgain = await controller.getSnapshot();
+  assert.equal(
+    heldAgain.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'record remains tracked across snapshots after the unresolved retry',
+  );
+
   // Once the known port is no longer held, a healthy cancel can finish the
   // record's cleanup honestly.
   world.removePids([6000]);
@@ -2389,6 +2410,26 @@ test('cancelStart fallback verification detects a late listener on the requested
   );
   assert.equal(held.starting.length, 0, 'an exited root is not shown as starting');
 
+  // A healthy retry while the untracked late listener is still alive must not
+  // report success, must not signal it, and must keep the record retained.
+  const retried = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(retried.ok, false, 'healthy retry must stay unresolved while the requested port is held');
+  assert.equal(retried.code, 'still-running');
+  assert.equal(retried.stillRunning, true);
+  assert.deepEqual(control.calls.flatMap((call) => call.pids), [5000]);
+  assert.equal(world.processes.has(5002), true, 'retry must not signal the untracked listening descendant');
+  assert.equal(
+    retried.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'recipe stays hidden during the unresolved healthy retry',
+  );
+  const heldAgain = await controller.getSnapshot();
+  assert.equal(
+    heldAgain.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'record remains tracked across snapshots after the unresolved retry',
+  );
+
   // Once the requested port is released, the retained record can be cancelled
   // cleanly and its recipe returns to recents.
   world.removePids([5002]);
@@ -2398,5 +2439,83 @@ test('cancelStart fallback verification detects a late listener on the requested
     cleaned.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
     true,
     'recipe returns to recents after the released-port cleanup succeeds',
+  );
+});
+
+test('healthy dispose keeps an unresolved fallback record until known owned ports are verified free', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let scanFailed = true;
+  let child = null;
+  const control = createFakeControl(world, {
+    onTerminate() {
+      exitFakeChild(child);
+      scanFailed = false;
+    },
+  });
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 200, stopGraceMs: 50 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn({ child: spawned }) {
+        child = spawned;
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [],
+          startedAt: NOW - 1000,
+        });
+      },
+    },
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.code, 'startup-timeout');
+  addService(world, {
+    pid: 5002,
+    ppid: 5000,
+    cwd: project,
+    ports: [4100],
+    command: `${NODE} worker.js`,
+    startedAt: NOW - 100,
+  });
+  const healthyScan = world.scanner.scan.bind(world.scanner);
+  world.scanner.scan = async () => {
+    if (scanFailed) {
+      const error = new Error('lsof failed');
+      error.code = 'SCAN_LSOF_FAILED';
+      throw error;
+    }
+    return healthyScan();
+  };
+
+  const cancelled = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.code, 'still-running');
+
+  // A healthy dispose while the known requested port is still held must keep
+  // the unresolved record tracked and hidden instead of claiming cleanup.
+  await controller.dispose();
+  assert.equal(world.processes.has(5002), true, 'untracked holder is not signalled');
+  const held = await controller.getSnapshot();
+  assert.equal(
+    held.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'unresolved record and recipe stay tracked while the port is held',
+  );
+
+  // Once the port is released, a later healthy dispose clears it.
+  world.removePids([5002]);
+  await controller.dispose();
+  const cleaned = await controller.getSnapshot();
+  assert.equal(
+    cleaned.recent.some((entry) => entry.recipeId === recipe.id),
+    true,
+    'recipe returns to recents after verified port release',
   );
 });

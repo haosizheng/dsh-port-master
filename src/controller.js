@@ -1898,6 +1898,16 @@ export function createController({
     // keeps the normal-unload cleanup promise without ever signalling a PID
     // whose identity cannot be proven now.
     const fallback = !beforeState;
+    if (fallback) {
+      // Remember persistently that this record's cleanup could not be proven
+      // by a pre-kill scan. A later healthy retry must still verify the known
+      // tracked identities and known owned ports before clearing it.
+      for (const record of records) {
+        if (record && typeof record === 'object') {
+          record.unresolvedFallback = true;
+        }
+      }
+    }
     const pids = fallback
       ? fallbackManagedPids(records)
       : collectManagedPids(records, beforeState);
@@ -1958,6 +1968,7 @@ export function createController({
       if (!record) continue;
       record.exited = true;
       record.retainUntilVerified = false;
+      record.unresolvedFallback = false;
       detachManaged(record);
     }
   }
@@ -2177,6 +2188,7 @@ export function createController({
       stderrEnded: false,
       drainWaiters: [],
       retainUntilVerified: false,
+      unresolvedFallback: false,
       knownTree: new Map(),
       knownPorts: new Set(),
       actualPort: null,
@@ -2417,9 +2429,15 @@ export function createController({
         message: 'The stop could not be verified with a fresh scan.',
       };
     }
+    // A record left unresolved by a failed fallback cleanup must keep the
+    // known-tree/known-owned-port verification on every later healthy retry,
+    // not only on the first attempt where the pre-kill scan was null.
+    const needsKnownVerification = records.some(
+      (record) => record && record.unresolvedFallback === true,
+    );
     let remainingPids;
     let oldPorts;
-    if (termination.beforeState) {
+    if (termination.beforeState && !needsKnownVerification) {
       remainingPids = pidsStillPresent(
         termination.beforeState.byPid,
         afterState.byPid,
@@ -2427,10 +2445,11 @@ export function createController({
       );
       oldPorts = managedListenerPorts(records, termination.beforeState);
     } else {
-      // The pre-kill scan failed, so only the live direct child handle was
-      // signalled. Verify the whole last identity-verified tracked tree and
-      // its known owned ports; otherwise a surviving descendant (or a still
-      // held owned port) would be mistaken for completed cleanup.
+      // The pre-kill scan failed, or this record was previously left
+      // unresolved by fallback cleanup. Verify the whole last
+      // identity-verified tracked tree and its known owned ports; otherwise a
+      // surviving descendant (or a still held owned port, including an
+      // untracked late holder) would be mistaken for completed cleanup.
       const known = knownManagedTree(records);
       remainingPids = pidsStillPresent(
         known.beforeByPid,
@@ -2460,43 +2479,63 @@ export function createController({
     if (records.length === 0) return;
     const termination = await terminateManagedRecords(records);
     if (!termination.ok) return;
+    const unresolved = new Set(
+      records.filter((record) => record && record.unresolvedFallback === true),
+    );
     if (termination.beforeState) {
+      // Records never left unresolved by a failed fallback keep the existing
+      // healthy dispose behavior exactly.
       if (termination.confirmed) {
-        markManagedGone(records);
-        return;
-      }
-      const survivors = new Set(
-        remainingFromControl(termination.final, termination.pids),
-      );
-      for (const record of records) {
-        const tree = new Set(
-          collectManagedPids([record], termination.beforeState),
+        for (const record of records) {
+          if (!unresolved.has(record)) markManagedGone([record]);
+        }
+      } else {
+        const survivors = new Set(
+          remainingFromControl(termination.final, termination.pids),
         );
-        const stubborn = [...tree].filter((pid) => survivors.has(pid));
-        if (stubborn.length === 0) {
+        for (const record of records) {
+          if (unresolved.has(record)) continue;
+          const tree = new Set(
+            collectManagedPids([record], termination.beforeState),
+          );
+          const stubborn = [...tree].filter((pid) => survivors.has(pid));
+          if (stubborn.length === 0) {
+            markManagedGone([record]);
+          }
+        }
+      }
+      if (unresolved.size === 0) return;
+      // Previously unresolved fallback records clear only after a fresh scan
+      // proves their known tracked identities and known owned ports gone.
+      let afterState = null;
+      try {
+        afterState = await scanState();
+      } catch {
+        afterState = null;
+      }
+      if (!afterState) return;
+      for (const record of unresolved) {
+        const known = knownManagedTree([record]);
+        const remainingPids = pidsStillPresent(
+          known.beforeByPid,
+          afterState.byPid,
+          known.pids,
+        );
+        const portStillHeld = portsStillListening(
+          known.ports,
+          afterState.listeners,
+        );
+        if (remainingPids.length === 0 && !portStillHeld) {
           markManagedGone([record]);
         }
       }
       return;
     }
     // Scanner-failure fallback: only live direct child handles were proven
-    // and signalled. A stubborn child stays attached. A record whose last
-    // verified tree had descendants besides the root also stays attached,
-    // because those descendants could not be re-verified or signalled; a
-    // later successful scan decides their fate instead of claiming them gone.
-    const survivors = new Set(
-      remainingFromControl(termination.final, termination.pids),
-    );
-    for (const record of records) {
-      const livePid = liveManagedChildPid(record);
-      if (livePid !== null && survivors.has(livePid)) continue;
-      const known =
-        record.knownTree instanceof Map ? [...record.knownTree.keys()] : [];
-      const descendants = known.filter(
-        (pid) => pid !== record.pid && pid !== livePid,
-      );
-      if (descendants.length === 0) markManagedGone([record]);
-    }
+    // and signalled, and every record is now marked unresolved. Without a
+    // fresh scan neither tracked descendants nor known owned ports can be
+    // proven gone, so records stay attached for a later healthy
+    // verification/cancel/dispose instead of claiming cleanup.
   }
 
   return {
