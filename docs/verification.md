@@ -278,3 +278,66 @@ passed**:
 - end-to-end UX review in the installed app.
 
 These require explicit user approval before any install or profile change.
+
+## Final fix wave (post-review, 2026-12-26)
+
+Scope: fix all five Important findings from
+`.superpowers/sdd/2026-12-26-port-master/final-review.md` on
+`feature/port-master-v1` at base `4adad41`. Code/test/README fix commit:
+`aea0ed7` (`fix: resolve final review findings`). This section records the
+verification of that commit; the Task 9 text above remains the historical
+record of `4adad41` and is not retroactively changed. No dependency, package
+manifest, locale metadata or profile changes; no install was performed.
+
+### Findings → fixes → regression coverage
+
+| Final-review finding | Fix | Added/changed tests |
+| --- | --- | --- |
+| 1. Restart recipes could save the listener cwd instead of the launch-root cwd | `src/classify.js` now records `launchCwd` from the identity-verified root process (`rootCwd ?? display cwd`); `src/recipes.js` infers recipes from `launchCwd` first and falls back to `cwd` only when no usable root cwd exists. Display/detail cwd stays listener-first. | `tests/classify.test.js`: root vs listener subdirectory cwd, plus fallback when the root has no usable cwd (+2). `tests/recipes.test.js`: inference uses launch cwd and ignores an unusable launch cwd (+2). `tests/controller-restart.test.js`: external `npm run dev` at `mono` with listener in `mono/web`; stop saves `cwd=mono`, restart spawns with `cwd=mono` (+1). |
+| 2. Page omitted DSH's macOS top clearance | `.port-master .pm-shell` top padding is now `calc(28px + var(--dsh-frame-top-clearance, 0px))`; no new colors. | `tests/client-static.test.js`: asserts the exact padding contract and 0px fallback (+1). |
+| 3. Stop confirmation omitted extra ports/addresses | New pure client helper `stopAddressesOf(service)` derives the primary URL plus one address per additional observed port (same scheme/host); both stop and force-stop dialog bodies now use `{urls}` joined by the localized `list.separator` (`、` / `, `). | `tests/client-logic.test.js`: VM logic test for single-port, multi-port, 127.0.0.1, https, malformed/missing URLs (+1). `tests/client-static.test.js`: zh/en `stop.body`/`stop.forceBody` use `{urls}`, separator and dialog wiring (+1). |
+| 4. Scanner failure during dispose skipped terminating managed children | `terminateManagedRecords` now falls back when its pre-kill scan fails: it signals only the live direct child PID proven by the still-live Node child handle, still SIGTERM→bounded SIGKILL. Stale `knownTree` descendants are never signalled without a fresh identity check. `dispose` marks records gone only when no unverified descendants remain; `cancelStart` under a failed scanner reports `stop-unconfirmed` after terminating the live child instead of silently succeeding. | `tests/controller-restart.test.js`: scanner rejects during `dispose`, live managed child terminated, recycled/unverified PID untouched and never signalled (+1); `cancelStart` scanner-failure path terminates the live starting child but returns `stop-unconfirmed` and keeps the recipe out of recents (+1). Existing dispose, cancel, force and PID-recycling tests still pass. |
+| 5. Failed post-restart recipe update was silent | `updateRecipeAfterLaunch` now returns `{saved, warning}`; `restartRecipe` keeps existing `recipeSaved` semantics and adds `recipeSaveWarning: {code, message}` while `ok:true` (codes `recipe-store-write-failed` / `recipe-store-unavailable`). Client `restartSuccessStatus` keeps the success copy/actual URL and adds a localized warning detail (`status.restartedNotSaved`, zh/en) with a warning-accented status style. | `tests/controller-restart.test.js`: fallback 4100→4101 with failing upsert returns `ok:true`, `recipeSaved:false`, warning, new port running, old occupant alive and old persisted port unchanged (+1); missing upsert returns the unavailable warning (+1). `tests/client-logic.test.js`: warning present/absent and missing-URL cases (+1). `tests/client-static.test.js`: wiring, zh/en copy, warning tone CSS (+1, same test as finding 3's static check). |
+
+Test count: **285 → 298** (+13). New file `tests/client-logic.test.js`
+executes `client.js` in a `node:vm` context with a stub module loader and a
+minimal React stand-in to test only the pure helpers above; it does not
+render React or a DOM. `tests/client-static.test.js` remains file-level
+contract checking. Neither can prove the appearance or behavior of the page
+inside an installed DSH desktop app.
+
+### Observed results on `aea0ed7` (macOS / darwin)
+
+| Runtime | Exact command | Observed |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **298 tests, 298 pass, 0 fail, 0 skipped**, exit 0, duration 4285.5 ms (includes the real macOS e2e test) |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **298 tests, 298 pass, 0 fail, 0 skipped**, exit 0, duration 3965.0 ms |
+| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `Port Master macOS e2e smoke: PASS`, duration 3860 ms; stop `restartSaved=true`, restarts on 56528, port-change restart on 56529 with occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/e2e-smoke.mjs` | exit 0, PASS, duration 3788 ms; same flow on ephemeral ports 56622/56623, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| PATH Node 20.18.3 | `node scripts/plain-node.mjs`-resolved fixture; `node --check client.js` and `node --check` over `index.js`, `src/*.js`, `src/scanner/*.js`, `scripts/*.mjs`, `tests/*.test.js` | all exit 0 |
+| PATH Node 20.18.3 | JSON parse of `locale/*.json` and `package.json`; `git diff --check` | all exit 0, no whitespace errors |
+
+The real macOS e2e flow still uses a direct `node server.js` fixture (root
+and listener cwd are the same directory), so it does not by itself exercise
+differing root/listener cwds; that case is covered by the classify,
+recipe-inference and controller tests above. The e2e flow confirms that the
+changed recipe/controller behavior did not regress real stop/restart,
+port-fallback, occupant-survival or dispose cleanup.
+
+### Residual limits / not verified
+
+- The dispose fallback is deliberately best-effort and safety-first: without
+  a successful scan it can signal only the live direct child handle. It never
+  signals descendants known only from the last scan (their PIDs may have been
+  recycled). If the direct root already exited while descendants survive and
+  the scanner is still failing, those descendants are not terminated; records
+  with such unverified descendants remain attached rather than being claimed
+  gone. Normal (scanner-healthy) dispose still terminates and verifies the
+  whole managed tree.
+- The save warning depends on the new `recipeSaveWarning` field; it is shown
+  alongside the success status and never relabels the start as failed.
+- `--dsh-frame-top-clearance` is asserted only as a CSS contract here; actual
+  overlap-free rendering in the installed macOS DSH desktop, real profile
+  installation, authenticated route dispatch, visible sidebar entry, live
+  light/dark themes and real keyboard/focus behavior remain **unverified and
+  are not claimed**. They require explicit user approval before any install.
