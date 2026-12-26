@@ -666,6 +666,7 @@ test('restartRecipe fails with a sanitized bounded log tail when the child exits
           child.stdout.emit('data', '\u001b[31mred\u001b[0m');
           child.stderr.emit('data', Buffer.from('\u001b[33mOops\u001b[0m\n'));
           child.emit('exit', 1, null);
+          child.emit('close', 1, null);
         });
       },
     },
@@ -735,6 +736,7 @@ test('restartRecipe treats an async child error before readiness as launch-faile
         process.nextTick(() => {
           child.stderr.emit('data', 'cannot exec');
           child.emit('error', new Error('raw /secret/path'));
+          child.emit('close', null, null);
         });
       },
     },
@@ -750,6 +752,40 @@ test('restartRecipe treats an async child error before readiness as launch-faile
   assert.deepEqual(snapshot.starting, []);
   assert.deepEqual(snapshot.services, []);
   assert.equal(snapshot.recent.length, 1);
+});
+
+test('early-exit failure waits for stdio data emitted after exit and before close', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const { controller } = setup({
+    world,
+    store,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn({ child }) {
+        addService(world, { pid: 5000, cwd: project, ports: [] });
+        process.nextTick(() => {
+          child.stdout.emit('data', 'before exit\n');
+          child.emit('exit', 1, null);
+          setTimeout(() => {
+            child.stdout.emit('data', 'stdout after exit\n');
+            child.stderr.emit('data', 'stderr after exit\n');
+            child.emit('close', 1, null);
+          }, 15);
+        });
+      },
+    },
+  });
+
+  const result = await controller.restartRecipe({ recipeId: recipe.id });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'launch-failed');
+  assert.equal(result.logTail.includes('before exit'), true);
+  assert.equal(result.logTail.includes('stdout after exit'), true);
+  assert.equal(result.logTail.includes('stderr after exit'), true);
 });
 
 test('restartRecipe refuses a missing cwd, missing executable, missing recipe, and invalid input without spawning', async (t) => {
@@ -833,6 +869,7 @@ test('getSnapshot promotes a timed-out starting record when its descendant liste
 
   world.removePids([5000, 5001]);
   spawn.calls[0].child.emit('exit', 0, null);
+  spawn.calls[0].child.emit('close', 0, null);
   const afterExit = await controller.getSnapshot();
   assert.deepEqual(afterExit.starting, []);
   assert.deepEqual(afterExit.services, []);
@@ -857,6 +894,7 @@ test('getSnapshot removes a starting record when its child exits before readines
   const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
   assert.equal(timedOut.code, 'startup-timeout');
   spawn.calls[0].child.emit('exit', 1, null);
+  spawn.calls[0].child.emit('close', 1, null);
 
   const snapshot = await controller.getSnapshot();
   assert.deepEqual(snapshot.starting, []);
@@ -1045,6 +1083,134 @@ test('dispose falls back to a forced termination for stubborn managed pids', asy
   assert.equal(snapshot.recent.length, 1);
 });
 
+test('dispose aborts an in-flight readiness poll promptly and terminates the managed child before the start timeout', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  addService(world, { pid: 7000, cwd: other, ports: [4300] });
+  const store = createFakeStore([recipe]);
+  let markPollEntered;
+  const pollEntered = new Promise((resolve) => {
+    markPollEntered = resolve;
+  });
+  let releasePoll;
+  const pollGate = new Promise((resolve) => {
+    releasePoll = resolve;
+  });
+  let entered = false;
+  let clockRef = null;
+  const sleep = async (ms) => {
+    if (!entered) {
+      entered = true;
+      markPollEntered();
+      await pollGate;
+    }
+    if (clockRef) clockRef.now += ms;
+  };
+  const { controller, spawn, control, clock } = setup({
+    world,
+    store,
+    sleep,
+    config: { startTimeoutMs: 60_000, stopGraceMs: 432 },
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: null }),
+  });
+  clockRef = clock;
+  let restartPromise;
+  let disposePromise;
+  try {
+    restartPromise = controller.restartRecipe({ recipeId: recipe.id });
+    await pollEntered;
+    disposePromise = controller.dispose();
+    const outcome = await Promise.race([
+      disposePromise.then(() => 'disposed'),
+      new Promise((resolve) => setTimeout(() => resolve('blocked'), 40)),
+    ]);
+    assert.equal(outcome, 'disposed');
+    await disposePromise;
+
+    const restarted = await restartPromise;
+    assert.equal(restarted.ok, false);
+    assert.equal(restarted.code, 'launch-failed');
+    assert.equal(spawn.calls.length, 1);
+    assert.equal(control.calls.length, 1);
+    assert.deepEqual(control.calls[0].pids, [5000]);
+    assert.deepEqual(control.calls[0].options, { force: false, graceMs: 432 });
+    assert.equal(control.calls[0].pids.includes(7000), false);
+    assert.equal(world.processes.has(5000), false);
+    assert.equal(world.processes.has(7000), true);
+
+    const snapshot = await controller.getSnapshot();
+    assert.deepEqual(snapshot.starting, []);
+    assert.deepEqual(
+      snapshot.services.map((service) => service.url),
+      ['http://localhost:4300'],
+    );
+    assert.equal(snapshot.recent.length, 1);
+    assert.equal(snapshot.recent[0].recipeId, recipe.id);
+  } finally {
+    releasePoll();
+    await Promise.allSettled([restartPromise, disposePromise].filter(Boolean));
+  }
+});
+
+test('cancelStart aborts an in-flight readiness poll and stops the same managed child', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let markPollEntered;
+  const pollEntered = new Promise((resolve) => {
+    markPollEntered = resolve;
+  });
+  let releasePoll;
+  const pollGate = new Promise((resolve) => {
+    releasePoll = resolve;
+  });
+  let entered = false;
+  const sleep = async () => {
+    if (!entered) {
+      entered = true;
+      markPollEntered();
+      await pollGate;
+    }
+  };
+  const { controller, control } = setup({
+    world,
+    store,
+    sleep,
+    config: { startTimeoutMs: 60_000, stopGraceMs: 321 },
+    spawnBehavior: managedSpawnBehavior(world, { cwd: project, port: null }),
+  });
+  let restartPromise;
+  let cancelPromise;
+  try {
+    restartPromise = controller.restartRecipe({ recipeId: recipe.id });
+    await pollEntered;
+    cancelPromise = controller.cancelStart({ recipeId: recipe.id });
+    const outcome = await Promise.race([
+      cancelPromise.then((result) => (result.ok ? 'cancelled' : 'failed')),
+      new Promise((resolve) => setTimeout(() => resolve('blocked'), 40)),
+    ]);
+    assert.equal(outcome, 'cancelled');
+    const cancelled = await cancelPromise;
+    assert.equal(cancelled.ok, true);
+    const restarted = await restartPromise;
+    assert.equal(restarted.ok, false);
+    assert.equal(restarted.code, 'launch-failed');
+    assert.equal(control.calls.length, 1);
+    assert.deepEqual(control.calls[0].pids, [5000]);
+    assert.deepEqual(control.calls[0].options, { force: false, graceMs: 321 });
+    assert.equal(world.processes.has(5000), false);
+    assert.deepEqual(cancelled.snapshot.starting, []);
+    assert.equal(cancelled.snapshot.recent.length, 1);
+  } finally {
+    releasePoll();
+    await Promise.allSettled([restartPromise, cancelPromise].filter(Boolean));
+  }
+});
+
 // --- serialization, managed stop and recents -------------------------------
 
 test('concurrent duplicate restartRecipe calls are serialized and the second sees already-running', async (t) => {
@@ -1186,6 +1352,77 @@ test('stop, restart and managed stop preserve the saved recipe, retire the old t
   const stopTargets = control.calls.map((call) => call.pids);
   assert.equal(stopTargets.some((pids) => pids.includes(5000)), true);
   assert.equal(stopTargets.some((pids) => pids.includes(4200)), true);
+});
+
+test('managed stop expands termination and verification to the whole managed tree and keeps tracking a surviving root', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  const control = createFakeControl(world, { surviveTerm: [5000] });
+  const { controller, spawn } = setup({
+    world,
+    store,
+    control,
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        // The spawned root is a structural boundary for classification, so
+        // the classified service starts at the listening descendant.
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [],
+          command: 'port-wrapper',
+          executable:
+            '/Applications/DeepSeek Harness.app/Contents/MacOS/PortMasterHelper',
+          startedAt: NOW - 4000,
+        });
+        addService(world, {
+          pid: 5001,
+          ppid: 5000,
+          cwd: project,
+          ports: [4100],
+          command: `${NODE} worker.js`,
+          executable: NODE,
+          startedAt: NOW - 3000,
+        });
+      },
+    },
+  });
+
+  const restarted = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(restarted.ok, true);
+  assert.equal(restarted.actualPort, 4100);
+  assert.equal(restarted.service.source, 'managed');
+
+  const stopped = await controller.stopService({
+    targetId: restarted.service.targetId,
+  });
+
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.code, 'still-running');
+  assert.equal(control.calls.length, 1);
+  assert.deepEqual([...control.calls[0].pids].sort((a, b) => a - b), [5000, 5001]);
+  assert.equal(world.processes.has(5000), true);
+  assert.equal(world.processes.has(5001), false);
+
+  // The managed record must still be tracked; restart is refused and no
+  // second copy is spawned while the root survives.
+  const refused = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'already-running');
+  assert.equal(spawn.calls.length, 1);
+
+  await controller.dispose();
+  assert.equal(control.calls.length, 3);
+  assert.equal(control.calls[1].pids.includes(5000), true);
+  assert.equal(control.calls[2].options.force, true);
+  assert.equal(world.processes.has(5000), false);
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.services, []);
+  assert.equal(snapshot.recent.length, 1);
+  assert.equal(snapshot.recent[0].recipeId, recipe.id);
 });
 
 test('recent recipes expose honest canRestart reasons for missing, unreadable, invalid, and unavailable-port recipes', async (t) => {

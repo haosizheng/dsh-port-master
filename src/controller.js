@@ -45,6 +45,7 @@ const UNNAMED_PROJECT = '未命名本地服务';
 const REDACTED = '***';
 const MAX_LOG_TAIL_BYTES = 16 * 1024;
 const START_POLL_INTERVAL_MS = 100;
+const STDIO_DRAIN_GRACE_MS = 250;
 const ANSI_ESCAPE_RE =
   /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[()][A-Za-z0-9]|[@-Z\\-_])|\u009b[0-?]*[ -/]*[@-~]/g;
 
@@ -662,12 +663,36 @@ export function createController({
     }
   }
 
+  function waitForStart(ms, signal) {
+    return new Promise((resolve) => {
+      if (signal.aborted) {
+        resolve({ aborted: true });
+        return;
+      }
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      };
+      const onAbort = () => finish({ aborted: true });
+      signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve(waitFor(ms)).then(
+        () => finish({ aborted: false }),
+        (error) => finish({ error }),
+      );
+    });
+  }
+
   const projectInfoCache = new Map();
   let lastStoreWarningKey = null;
   // One live record per recipe. Records leave these maps on child exit,
   // verified cancel/stop, or dispose; recipes themselves stay in the store.
   const managedByRecipe = new Map();
   const managedByPid = new Map();
+  let activeStart = null;
+  let shutdownRequested = false;
 
   let queue = Promise.resolve();
   function enqueue(task) {
@@ -894,8 +919,22 @@ export function createController({
     record.logTail = utf8Tail(stripAnsi(record.rawTail), MAX_LOG_TAIL_BYTES);
   }
 
-  function attachOutputStream(record, stream) {
-    if (!stream || typeof stream.on !== 'function') return;
+  function maybeResolveStdioDrain(record) {
+    if (!(record.closed || (record.stdoutEnded && record.stderrEnded))) return;
+    const waiters = record.drainWaiters.splice(0);
+    for (const resolve of waiters) resolve();
+  }
+
+  function attachOutputStream(record, stream, name) {
+    if (!stream || typeof stream.on !== 'function') {
+      record[`${name}Ended`] = true;
+      return;
+    }
+    const markEnded = () => {
+      if (record[`${name}Ended`]) return;
+      record[`${name}Ended`] = true;
+      maybeResolveStdioDrain(record);
+    };
     stream.on('data', (chunk) => {
       try {
         appendLog(record, chunk);
@@ -904,6 +943,28 @@ export function createController({
       }
     });
     stream.on('error', () => {});
+    stream.on('end', markEnded);
+    stream.on('close', markEnded);
+  }
+
+  function waitForStdioDrain(record) {
+    if (record.closed || (record.stdoutEnded && record.stderrEnded)) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        const index = record.drainWaiters.indexOf(finish);
+        if (index !== -1) record.drainWaiters.splice(index, 1);
+        resolve();
+      };
+      record.drainWaiters.push(finish);
+      timer = setTimeout(finish, STDIO_DRAIN_GRACE_MS);
+    });
   }
 
   function bindChildEvents(record) {
@@ -913,13 +974,20 @@ export function createController({
       record.exited = true;
       detachManaged(record);
     };
+    const onClose = () => {
+      record.closed = true;
+      record.exited = true;
+      detachManaged(record);
+      maybeResolveStdioDrain(record);
+    };
     const onError = () => {
       record.error = true;
       record.exited = true;
       detachManaged(record);
+      maybeResolveStdioDrain(record);
     };
     child.on('exit', onExit);
-    child.on('close', onExit);
+    child.on('close', onClose);
     child.on('error', onError);
   }
 
@@ -1344,6 +1412,23 @@ export function createController({
     // Recipe candidate is computed before the first signal. It stays only in
     // memory until a fresh scan proves the target gone.
     const managedRecord = managedRecordForService(service, state);
+    // A classified service can start below the DSH-spawned root when that
+    // root is a classification boundary. Managed stop therefore expands the
+    // signal and verification set to the whole owned process tree.
+    const managedTreePids = managedRecord
+      ? [...ownedTreePids(managedRecord, state)]
+      : [];
+    const terminationPids = managedRecord
+      ? [...new Set([...pids, ...managedTreePids])].sort((a, b) => a - b)
+      : pids;
+    const terminationPorts = managedRecord
+      ? [
+          ...new Set([
+            ...ports,
+            ...managedListenerPorts([managedRecord], state),
+          ]),
+        ]
+      : ports;
     const recipeCandidate = captureRecipeBeforeStop(
       service,
       state,
@@ -1356,7 +1441,7 @@ export function createController({
       if (!processControl || typeof processControl.terminatePids !== 'function') {
         throw new TypeError('process control is not available');
       }
-      termination = await processControl.terminatePids(pids, {
+      termination = await processControl.terminatePids(terminationPids, {
         force,
         graceMs: config.stopGraceMs,
       });
@@ -1402,8 +1487,15 @@ export function createController({
       };
     }
 
-    const remainingPids = pidsStillPresent(state.byPid, after.byPid, pids);
-    const portStillHeld = portsStillListening(ports, after.listeners);
+    const remainingPids = pidsStillPresent(
+      state.byPid,
+      after.byPid,
+      terminationPids,
+    );
+    const portStillHeld = portsStillListening(
+      terminationPorts,
+      after.listeners,
+    );
     if (remainingPids.length > 0 || portStillHeld) {
       const snapshot = await buildPublicSnapshot(after);
       if (remainingPids.length > 0) {
@@ -1662,6 +1754,26 @@ export function createController({
         message: 'A recipe id is required.',
       };
     }
+    const controller = new AbortController();
+    activeStart = { recipeId, controller };
+    try {
+      return await restartRecipeWithSignal(request, controller.signal);
+    } finally {
+      if (activeStart && activeStart.controller === controller) {
+        activeStart = null;
+      }
+    }
+  }
+
+  async function restartRecipeWithSignal(request, signal) {
+    const { recipeId } = request;
+    const cancelled = (record) => ({
+      ok: false,
+      code: 'launch-failed',
+      message: 'The service start was cancelled.',
+      logTail: record ? record.logTail : '',
+    });
+    if (signal.aborted || shutdownRequested) return cancelled(null);
     if (managedByRecipe.has(recipeId)) {
       const snapshot = await bestEffortPublicSnapshot();
       return {
@@ -1718,6 +1830,7 @@ export function createController({
         message: 'The program for this recipe is no longer available.',
       };
     }
+    if (signal.aborted || shutdownRequested) return cancelled(null);
 
     let state;
     try {
@@ -1732,6 +1845,7 @@ export function createController({
         ),
       };
     }
+    if (signal.aborted || shutdownRequested) return cancelled(null);
     // Every observed listener port is blocked even when a loopback probe
     // would report it free (for example beside a 0.0.0.0 wildcard listener).
     const blockedPorts = collectBlockedPorts(state);
@@ -1746,6 +1860,7 @@ export function createController({
     } catch {
       targetPort = null;
     }
+    if (signal.aborted || shutdownRequested) return cancelled(null);
     if (!isValidPort(targetPort)) {
       const snapshot = await buildPublicSnapshot(state);
       return {
@@ -1789,6 +1904,7 @@ export function createController({
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: false,
     };
+    if (signal.aborted || shutdownRequested) return cancelled(null);
     let child;
     try {
       child = spawnChild(launchArgv[0], launchArgv.slice(1), spawnOptions);
@@ -1825,7 +1941,11 @@ export function createController({
       logTail: '',
       rawTail: '',
       exited: false,
+      closed: false,
       error: false,
+      stdoutEnded: false,
+      stderrEnded: false,
+      drainWaiters: [],
       actualPort: null,
       launch: {
         requestedPort: targetPort,
@@ -1834,8 +1954,8 @@ export function createController({
         strategy,
       },
     };
-    attachOutputStream(record, child.stdout);
-    attachOutputStream(record, child.stderr);
+    attachOutputStream(record, child.stdout, 'stdout');
+    attachOutputStream(record, child.stderr, 'stderr');
     bindChildEvents(record);
 
     // Node reports spawn errors and very early output asynchronously. Give
@@ -1852,11 +1972,15 @@ export function createController({
     }
     if (record.error || record.exited || record.pid === null) {
       detachManaged(record);
+      if (record.error || record.exited) await waitForStdioDrain(record);
       const snapshot = await bestEffortPublicSnapshot();
       return {
         ok: false,
         code: 'launch-failed',
-        message: 'The service could not be started.',
+        message:
+          record.exited && !record.error
+            ? 'The service exited before it was ready.'
+            : 'The service could not be started.',
         logTail: record.logTail,
         ...(snapshot ? { snapshot } : {}),
       };
@@ -1866,6 +1990,7 @@ export function createController({
 
     const asyncSpawnFailure = async () => {
       detachManaged(record);
+      await waitForStdioDrain(record);
       const snapshot = await bestEffortPublicSnapshot();
       return {
         ok: false,
@@ -1877,6 +2002,7 @@ export function createController({
     };
     const earlyExitFailure = async (knownState) => {
       detachManaged(record);
+      await waitForStdioDrain(record);
       let snapshot = null;
       if (knownState) {
         try {
@@ -1904,6 +2030,7 @@ export function createController({
     let lastState = null;
     let actualPort = null;
     while (true) {
+      if (signal.aborted || shutdownRequested) return cancelled(record);
       if (record.error) return asyncSpawnFailure();
       if (record.exited) return earlyExitFailure(lastState);
       let scanned;
@@ -1922,6 +2049,7 @@ export function createController({
         };
       }
       lastState = scanned;
+      if (signal.aborted || shutdownRequested) return cancelled(record);
       if (record.error) return asyncSpawnFailure();
       if (record.exited) return earlyExitFailure(scanned);
       const port = findOwnedListenerPort(record, scanned);
@@ -1946,9 +2074,11 @@ export function createController({
         1,
         Math.min(START_POLL_INTERVAL_MS, deadline - moment),
       );
-      try {
-        await waitFor(delay);
-      } catch {
+      const waited = await waitForStart(delay, signal);
+      if (waited.aborted || signal.aborted || shutdownRequested) {
+        return cancelled(record);
+      }
+      if (waited.error) {
         const snapshot = await buildPublicSnapshot(scanned);
         return {
           ok: false,
@@ -1963,6 +2093,7 @@ export function createController({
       polls += 1;
     }
 
+    if (signal.aborted || shutdownRequested) return cancelled(record);
     record.stage = 'ready';
     record.actualPort = actualPort;
     record.readyAt = currentTime();
@@ -1971,6 +2102,7 @@ export function createController({
       actualPort,
       record.readyAt,
     );
+    if (signal.aborted || shutdownRequested) return cancelled(record);
     const snapshot = await buildPublicSnapshot(lastState);
     const internalService = lastState.services.find(
       (service) => managedRecordForService(service, lastState) === record,
@@ -2109,9 +2241,20 @@ export function createController({
       return enqueue(() => restartRecipeUnlocked(input));
     },
     cancelStart(input) {
+      const recipeId =
+        input && typeof input === 'object' ? input.recipeId : undefined;
+      if (
+        typeof recipeId === 'string' &&
+        activeStart &&
+        activeStart.recipeId === recipeId
+      ) {
+        activeStart.controller.abort();
+      }
       return enqueue(() => cancelStartUnlocked(input));
     },
     dispose() {
+      shutdownRequested = true;
+      if (activeStart) activeStart.controller.abort();
       return enqueue(() => disposeUnlocked());
     },
   };
