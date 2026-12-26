@@ -972,19 +972,19 @@ export function createController({
     if (!child || typeof child.on !== 'function') return;
     const onExit = () => {
       record.exited = true;
-      detachManaged(record);
+      if (!record.retainUntilVerified) detachManaged(record);
     };
     const onClose = () => {
       record.closed = true;
       record.exited = true;
-      detachManaged(record);
       maybeResolveStdioDrain(record);
+      if (!record.retainUntilVerified) detachManaged(record);
     };
     const onError = () => {
       record.error = true;
       record.exited = true;
-      detachManaged(record);
       maybeResolveStdioDrain(record);
+      if (!record.retainUntilVerified) detachManaged(record);
     };
     child.on('exit', onExit);
     child.on('close', onClose);
@@ -1014,8 +1014,82 @@ export function createController({
     return pids;
   }
 
-  function findOwnedListenerPort(record, state) {
+  function trackOwnedTree(record, state) {
     const tree = ownedTreePids(record, state);
+    if (!(record.knownTree instanceof Map)) record.knownTree = new Map();
+    if (
+      Number.isSafeInteger(record.pid) &&
+      record.pid > 0 &&
+      !record.knownTree.has(record.pid)
+    ) {
+      record.knownTree.set(record.pid, null);
+    }
+    if (state && state.byPid instanceof Map) {
+      for (const pid of tree) {
+        const processRecord = state.byPid.get(pid);
+        const startedAt =
+          processRecord && Number.isFinite(processRecord.startedAt)
+            ? processRecord.startedAt
+            : null;
+        if (
+          !record.knownTree.has(pid) ||
+          record.knownTree.get(pid) === null
+        ) {
+          record.knownTree.set(pid, startedAt);
+        }
+      }
+    }
+    return tree;
+  }
+
+  function trackedPidsForRecord(record, state) {
+    const pids = new Set(trackOwnedTree(record, state));
+    if (!(record.knownTree instanceof Map)) return pids;
+    if (!state || !(state.byPid instanceof Map)) {
+      for (const pid of record.knownTree.keys()) pids.add(pid);
+      return pids;
+    }
+    for (const [pid, startedAt] of record.knownTree) {
+      const processRecord = state.byPid.get(pid);
+      if (!processRecord) continue;
+      if (
+        startedAt !== null &&
+        startedAt !== undefined &&
+        Number.isFinite(processRecord.startedAt) &&
+        processRecord.startedAt !== startedAt
+      ) {
+        continue;
+      }
+      pids.add(pid);
+    }
+    return pids;
+  }
+
+  function recordTreeHasLivePid(record, state) {
+    if (!state || !(state.byPid instanceof Map)) return true;
+    const tracked = trackedPidsForRecord(record, state);
+    for (const pid of tracked) {
+      const processRecord = state.byPid.get(pid);
+      if (!processRecord) continue;
+      const startedAt = record.knownTree?.get(pid);
+      if (
+        startedAt !== null &&
+        startedAt !== undefined &&
+        Number.isFinite(processRecord.startedAt) &&
+        processRecord.startedAt !== startedAt
+      ) {
+        continue;
+      }
+      return true;
+    }
+    for (const entry of Array.isArray(state.listeners) ? state.listeners : []) {
+      if (entry && tracked.has(entry.pid)) return true;
+    }
+    return false;
+  }
+
+  function findOwnedListenerPort(record, state) {
+    const tree = trackedPidsForRecord(record, state);
     const ports = new Set();
     for (const entry of Array.isArray(state.listeners) ? state.listeners : []) {
       if (!entry || typeof entry !== 'object') continue;
@@ -1032,8 +1106,7 @@ export function createController({
   function managedRecordForService(service, state) {
     if (!service || !Array.isArray(service.pids)) return null;
     for (const record of managedByRecipe.values()) {
-      if (record.exited || record.error) continue;
-      const tree = ownedTreePids(record, state);
+      const tree = trackedPidsForRecord(record, state);
       for (const pid of service.pids) {
         if (tree.has(pid)) return record;
       }
@@ -1045,7 +1118,15 @@ export function createController({
     const promoted = [];
     for (const record of [...managedByRecipe.values()]) {
       if (record.exited || record.error) {
-        detachManaged(record);
+        if (!record.retainUntilVerified) {
+          detachManaged(record);
+          continue;
+        }
+        trackOwnedTree(record, state);
+        if (!recordTreeHasLivePid(record, state)) {
+          record.retainUntilVerified = false;
+          detachManaged(record);
+        }
         continue;
       }
       if (record.stage !== 'starting') continue;
@@ -1416,7 +1497,7 @@ export function createController({
     // root is a classification boundary. Managed stop therefore expands the
     // signal and verification set to the whole owned process tree.
     const managedTreePids = managedRecord
-      ? [...ownedTreePids(managedRecord, state)]
+      ? collectManagedPids([managedRecord], state)
       : [];
     const terminationPids = managedRecord
       ? [...new Set([...pids, ...managedTreePids])].sort((a, b) => a - b)
@@ -1435,6 +1516,7 @@ export function createController({
       currentTime(),
       managedRecord,
     );
+    if (managedRecord) managedRecord.retainUntilVerified = true;
 
     let termination;
     try {
@@ -1519,8 +1601,7 @@ export function createController({
     // The fresh scan proved the managed tree is gone, so the recipe becomes
     // a recent entry again (or is upserted below if saving later fails).
     if (managedRecord) {
-      managedRecord.exited = true;
-      detachManaged(managedRecord);
+      markManagedGone([managedRecord]);
     }
 
     // Verified stop. Persist the recipe now; a store failure never turns a
@@ -1670,7 +1751,7 @@ export function createController({
       if (Number.isSafeInteger(record.pid) && record.pid > 0) {
         pids.add(record.pid);
       }
-      for (const pid of ownedTreePids(record, state)) {
+      for (const pid of trackedPidsForRecord(record, state)) {
         if (Number.isSafeInteger(pid) && pid > 0) pids.add(pid);
       }
     }
@@ -1691,6 +1772,7 @@ export function createController({
   }
 
   async function terminateManagedRecords(records) {
+    for (const record of records) record.retainUntilVerified = true;
     let beforeState = null;
     try {
       beforeState = await scanState();
@@ -1740,6 +1822,7 @@ export function createController({
     for (const record of records) {
       if (!record) continue;
       record.exited = true;
+      record.retainUntilVerified = false;
       detachManaged(record);
     }
   }
@@ -1946,6 +2029,8 @@ export function createController({
       stdoutEnded: false,
       stderrEnded: false,
       drainWaiters: [],
+      retainUntilVerified: false,
+      knownTree: new Map(),
       actualPort: null,
       launch: {
         requestedPort: targetPort,
@@ -1987,6 +2072,7 @@ export function createController({
     }
     managedByRecipe.set(recipeId, record);
     managedByPid.set(record.pid, record);
+    record.knownTree.set(record.pid, null);
 
     const asyncSpawnFailure = async () => {
       detachManaged(record);
@@ -2212,14 +2298,12 @@ export function createController({
       remainingFromControl(termination.final, termination.pids),
     );
     for (const record of records) {
-      const tree = ownedTreePids(record, termination.beforeState);
-      if (Number.isSafeInteger(record.pid) && record.pid > 0) {
-        tree.add(record.pid);
-      }
+      const tree = new Set(
+        collectManagedPids([record], termination.beforeState),
+      );
       const stubborn = [...tree].filter((pid) => survivors.has(pid));
       if (stubborn.length === 0) {
-        record.exited = true;
-        detachManaged(record);
+        markManagedGone([record]);
       }
     }
   }

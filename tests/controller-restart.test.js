@@ -1425,6 +1425,112 @@ test('managed stop expands termination and verification to the whole managed tre
   assert.equal(snapshot.recent[0].recipeId, recipe.id);
 });
 
+test('managed stop keeps tracking when the root exits first and a reparented descendant survives, then dispose kills the cached survivor', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let rootChild = null;
+  const control = {
+    calls: [],
+    async terminatePids(pids, options = {}) {
+      const list = Array.isArray(pids) ? [...pids] : [];
+      control.calls.push({ pids: list, options: { ...options } });
+      if (options.force === true) {
+        world.removePids(list.filter((pid) => world.processes.has(pid)));
+        const remaining = list.filter((pid) => world.processes.has(pid));
+        return { exited: remaining.length === 0, remaining };
+      }
+      if (control.calls.length === 1) {
+        // The root dies on SIGTERM and emits exit/close while the listening
+        // descendant survives the grace period.
+        world.removePids([5000]);
+        if (rootChild) {
+          rootChild.emit('exit', 0, null);
+          rootChild.emit('close', 0, null);
+        }
+      }
+      // The dispose SIGTERM also leaves the stubborn survivor alive.
+      const remaining = list.filter((pid) => world.processes.has(pid));
+      return { exited: remaining.length === 0, remaining };
+    },
+  };
+  const { controller, spawn } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 100, stopGraceMs: 888 },
+    spawnBehavior: {
+      pid: (index) => (index === 0 ? 5000 : 5100),
+      onSpawn({ child, pid }) {
+        if (pid === 5000) {
+          rootChild = child;
+          addService(world, {
+            pid: 5000,
+            cwd: project,
+            ports: [],
+            startedAt: NOW - 5000,
+          });
+          addService(world, {
+            pid: 5001,
+            ppid: 5000,
+            cwd: project,
+            ports: [4100],
+            command: `${NODE} worker.js`,
+            startedAt: NOW - 4000,
+          });
+        } else {
+          addService(world, {
+            pid,
+            cwd: project,
+            ports: [],
+            startedAt: NOW - 3000,
+          });
+        }
+      },
+    },
+  });
+
+  const restarted = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(restarted.ok, true);
+  assert.equal(restarted.actualPort, 4100);
+  assert.equal(restarted.service.source, 'managed');
+
+  const stopped = await controller.stopService({
+    targetId: restarted.service.targetId,
+  });
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.code, 'still-running');
+  assert.equal(stopped.canForce, true);
+  assert.equal(world.processes.has(5000), false);
+  assert.equal(world.processes.has(5001), true);
+  // A real orphan is reparented after the managed root exits.
+  world.processes.get(5001).ppid = 1;
+
+  // Root exit must not detach the record while the managed tree survives.
+  const refused = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'already-running');
+  assert.equal(spawn.calls.length, 1);
+
+  await controller.dispose();
+  assert.equal(control.calls.length, 3);
+  assert.deepEqual(
+    [...control.calls[1].pids].sort((a, b) => a - b),
+    [5000, 5001],
+  );
+  assert.deepEqual(control.calls[1].options, { force: false, graceMs: 888 });
+  assert.deepEqual(control.calls[2].pids, [5001]);
+  assert.deepEqual(control.calls[2].options, { force: true, graceMs: 888 });
+  assert.equal(world.processes.has(5001), false);
+
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.services, []);
+  assert.deepEqual(snapshot.starting, []);
+  assert.equal(snapshot.recent.length, 1);
+  assert.equal(snapshot.recent[0].recipeId, recipe.id);
+});
+
 test('recent recipes expose honest canRestart reasons for missing, unreadable, invalid, and unavailable-port recipes', async (t) => {
   const { root, project } = await makeProject(t);
   const missingCwdRecipe = makeRecipe(path.join(project, 'gone'), {
