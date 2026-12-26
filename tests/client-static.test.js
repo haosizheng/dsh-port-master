@@ -219,6 +219,8 @@ test('client registers the Port Master sidebar entry and keyed main page through
     'modal.cancel', 'stop.title', 'stop.note', 'stop.confirm', 'stop.forceTitle',
     'stop.forceBody', 'stop.forceConfirm', 'recent.restart', 'recent.forget',
     'recent.empty', 'starting.pending', 'starting.cancel', 'logs.show',
+    'card.stopLabel', 'starting.cancelLabel', 'recent.restartLabel',
+    'recent.forgetLabel', 'status.restartedPortChanged',
     'forget.title', 'forget.body', 'forget.confirm', 'cancelStart.title',
     'cancelStart.body', 'cancelStart.confirm', 'warning.generic', 'error.network',
     'status.stoppedSaved', 'status.stoppedNotSaved', 'status.stale',
@@ -413,7 +415,7 @@ test('icon.svg is an original, transparent, well-formed 36x36 SVG within the siz
   assert.ok(graphicElements.length >= 3, 'icon should draw a composed glyph rather than an empty frame');
 });
 
-test('locale metadata carries exact bilingual titles, real descriptions, and no meta.detail', () => {
+test('locale metadata carries exact bilingual titles, short plain descriptions, and no meta.detail', () => {
   for (const locale of ['en', 'zh']) {
     const file = `locale/${locale}.json`;
     assert.ok(exists(file), `${file} should exist`);
@@ -422,7 +424,15 @@ test('locale metadata carries exact bilingual titles, real descriptions, and no 
     assert.deepEqual(Object.keys(parsed.meta).sort(), ['description', 'title']);
     assert.equal(typeof parsed.meta.title, 'string');
     assert.equal(typeof parsed.meta.description, 'string');
-    assert.ok(parsed.meta.description.length >= 220, `${locale} description should explain functionality and limits`);
+    assert.ok(parsed.meta.description.length >= 120, `${locale} description should explain functionality and limits`);
+    assert.ok(parsed.meta.description.length <= 620, `${locale} description should stay short enough to read`);
+    const sentences = locale === 'zh'
+      ? parsed.meta.description.match(/[。！？]/g) ?? []
+      : parsed.meta.description.match(/[.!?](?=\s|$)/g) ?? [];
+    assert.ok(
+      sentences.length >= 2 && sentences.length <= 4,
+      `${locale} description should be 2–4 sentences, got ${sentences.length}`,
+    );
     assert.equal(parsed.meta.detail, undefined, 'V1 has no feature image, so meta.detail must be absent');
   }
   const en = JSON.parse(read('locale/en.json'));
@@ -430,25 +440,42 @@ test('locale metadata carries exact bilingual titles, real descriptions, and no 
   assert.equal(en.meta.title, 'Port Master');
   assert.equal(zh.meta.title, '端口管家');
 
-  assert.match(en.meta.description, /sidebar/i);
-  assert.match(en.meta.description, /Port Master/);
-  assert.match(en.meta.description, /macOS/);
-  assert.match(en.meta.description, /confirm/i);
-  assert.match(en.meta.description, /read-only/i);
-  assert.match(en.meta.description, /environment/i);
-  assert.match(en.meta.description, /memory/i);
-  assert.match(en.meta.description, /automat/i);
-  assert.match(en.meta.description, /port actually observed|actually observed|observed port/i);
+  assert.doesNotMatch(
+    en.meta.description,
+    /\b(?:read-only|recipe|listeners?|grace|handles?|argv|environment(?:al)?(?:\s+variables?)?|log (?:tail|excerpts?))\b/i,
+    'English metadata should use plain language, not developer vocabulary',
+  );
+  assert.doesNotMatch(
+    zh.meta.description,
+    /只读|监听|宽限|句柄|环境变量|日志尾|启动记录|存储/,
+    'Chinese metadata should use plain language, not developer vocabulary',
+  );
 
-  assert.match(zh.meta.description, /侧栏/);
-  assert.match(zh.meta.description, /端口管家/);
-  assert.match(zh.meta.description, /macOS/);
+  assert.match(en.meta.description, /local websites and services/i);
+  assert.match(en.meta.description, /address/i);
+  assert.match(en.meta.description, /memory/i);
+  assert.match(en.meta.description, /confirm/i);
+  assert.match(en.meta.description, /reopen/i);
+  assert.match(en.meta.description, /actually finds/i);
+  assert.match(en.meta.description, /macOS/);
+  assert.match(en.meta.description, /never stops other services automatically/i);
+  assert.match(en.meta.description, /never starts anything unless you ask/i);
+  assert.match(en.meta.description, /only services Port Master started itself/i);
+  assert.match(en.meta.description, /model tools can check ports/i);
+  assert.match(en.meta.description, /cannot stop or start services/i);
+
+  assert.match(zh.meta.description, /本地网站与服务/);
+  assert.match(zh.meta.description, /地址/);
+  assert.match(zh.meta.description, /内存/);
   assert.match(zh.meta.description, /确认/);
-  assert.match(zh.meta.description, /只读/);
-  assert.match(zh.meta.description, /环境变量/);
-  assert.match(zh.meta.description, /日志/);
-  assert.match(zh.meta.description, /自动/);
-  assert.match(zh.meta.description, /实际.*端口|端口.*实际/);
+  assert.match(zh.meta.description, /重新开启/);
+  assert.match(zh.meta.description, /实际找到的地址/);
+  assert.match(zh.meta.description, /macOS/);
+  assert.match(zh.meta.description, /不会自动结束其他服务/);
+  assert.match(zh.meta.description, /不会擅自启动服务/);
+  assert.match(zh.meta.description, /只有端口管家自己启动的服务/);
+  assert.match(zh.meta.description, /模型工具可以检查端口/);
+  assert.match(zh.meta.description, /不能停止或启动服务/);
 
   assert.ok(!exists('docs/DETAIL.md'), 'V1 should not ship a feature-image detail document');
 });
@@ -486,6 +513,50 @@ test('README explains install, usage, safety, limits, configuration, data path, 
   assert.match(readme, /AI|模型/);
   assert.match(readme, /实际.*端口|端口.*实际/);
   assert.doesNotMatch(readme, /\b(?:dataDir|recipesPath)\b/, 'README should not advertise test-only path overrides');
+
+  // The installed plugin detail page renders this README. An English guide
+  // must come before the long Chinese reference so an English reader does
+  // not land in Chinese-only content.
+  const englishHeading = readme.indexOf('\n## English\n');
+  const chineseInstall = readme.indexOf('\n## 安装');
+  assert.ok(englishHeading !== -1, 'README should include an English user guide');
+  assert.ok(chineseInstall > englishHeading, 'English guide should precede the existing Chinese content');
+  const english = readme.slice(englishHeading, chineseInstall);
+  for (const heading of [
+    '### Overview',
+    '### Install and use',
+    '### Safety and limits',
+    '### Configuration',
+    '### Data and privacy',
+    '### Verification and removal',
+  ]) {
+    assert.ok(english.includes(heading), `English guide should include ${heading}`);
+  }
+  assert.ok(english.length >= 5000, 'English guide should be substantive');
+  assert.match(english, /macOS only/i);
+  assert.match(english, /never ends a service without your confirmation/i);
+  assert.match(english, /never stops other services automatically/i);
+  assert.match(english, /never starts anything unless you ask/i);
+  assert.match(english, /no cleanup guarantee after a DSH crash/i);
+  assert.match(english, /does not restore the original terminal environment/i);
+  assert.match(english, /if arguments look like secrets, no start method is saved/i);
+  assert.match(english, /logs stay in memory only/i);
+  assert.match(english, /no model tool can stop, start, restart, or forget anything/i);
+  assert.match(english, /storages\/port-master\/recipes\.json/);
+  for (const field of [
+    'stopGraceMs',
+    'startTimeoutMs',
+    'recentLimit',
+    'portSearchSpan',
+    'protectedPorts',
+    'protectedProcesses',
+    'protectedCwds',
+  ]) {
+    assert.ok(english.includes(field), `English guide should document ${field}`);
+  }
+  assert.match(english, /SIGTERM/);
+  assert.match(english, /SIGKILL/);
+  assert.match(readme, /^\*\*中文说明\*\*$/m, 'Chinese reference should be marked after the English guide');
 });
 
 test('client.js parses as JavaScript and the docs directory has no detail document', () => {
@@ -550,16 +621,147 @@ test('stop confirmation discloses every address and restart success surfaces a r
   assert.match(source, /t\(['"]stop\.body['"],\s*\{\s*urls,/);
   assert.match(source, /t\(['"]stop\.forceBody['"],\s*\{\s*project,\s*urls\s*\}\)/);
 
-  // Restart success keeps its success wording and adds a localized warning
-  // only when the controller reports a structured recipe save warning.
+  // Restart success keeps its success wording and adds localized detail lines
+  // only for the facts the controller actually reported: a changed port
+  // (with the observed URL), a save warning, or both.
   assert.match(source, /function restartSuccessStatus\s*\(result\)/);
   assert.match(source, /isRecord\(result\.recipeSaveWarning\)/);
-  assert.match(source, /tone:\s*['"]warning['"]/);
-  assert.match(source, /detailKey:\s*['"]status\.restartedNotSaved['"]/);
+  assert.match(source, /tone:\s*saveFailed \? ['"]warning['"] : ['"]success['"]/);
+  assert.match(source, /key:\s*['"]status\.restartedPortChanged['"]/);
+  assert.match(source, /params:\s*\{\s*requestedPort,\s*url:\s*actualUrl\s*\}/);
+  assert.match(source, /details\.push\(\{\s*key:\s*['"]status\.restartedNotSaved['"]\s*\}\)/);
   assert.match(source, /setStatus\(restartSuccessStatus\(result\)\)/);
   assert.match(source, /status\.tone === ['"]warning['"]/);
-  assert.match(source, /status\.detailKey\s*\?/, 'status rendering should show the warning detail line');
+  assert.match(source, /status\.detailKey\s*\?/, 'stop results should still show their mapped reason detail');
+  assert.match(source, /Array\.isArray\(status\.details\)/, 'restart results should render their detail lines');
   const warningRule = cssRuleBody(css, '.port-master .pm-status-warning');
   assert.ok(warningRule, 'warning status should have its own left accent rule');
   assert.match(warningRule, /border-left-color:\s*var\(--dsw-alias-state-warn-primary\)\s*;/);
+});
+
+test('every counted duration, relative time, and ignored count has both plural keys', () => {
+  const source = read('client.js');
+  const dictionaries = extractRuntimeDictionaries(source);
+  const counted = [
+    'header.ignored',
+    'duration.minutes',
+    'duration.hours',
+    'duration.days',
+    'time.secondsAgo',
+    'time.minutesAgo',
+    'time.hoursAgo',
+    'time.daysAgo',
+    'card.extraPorts',
+  ];
+  for (const base of counted) {
+    for (const locale of ['zh', 'en']) {
+      const dictionary = dictionaries[locale];
+      assert.ok(`${base}.one` in dictionary, `${locale} dictionary should define ${base}.one`);
+      assert.ok(`${base}.other` in dictionary, `${locale} dictionary should define ${base}.other`);
+      assert.ok(!(base in dictionary), `${locale} dictionary should not keep the non-counted ${base}`);
+    }
+    assert.ok(
+      source.includes(`pluralKey('${base}'`),
+      `client should pick ${base} singular/plural copy through pluralKey`,
+    );
+  }
+  assert.match(source, /function pluralKey\s*\(base, count\)/);
+  assert.match(source, /count === 1 \? ['"]one['"] : ['"]other['"]/);
+  for (const locale of ['zh', 'en']) {
+    const dictionary = dictionaries[locale];
+    for (const key of Object.keys(dictionary)) {
+      const value = dictionary[key];
+      if (locale === 'en') {
+        assert.doesNotMatch(
+          value,
+          /\b(?:recipe|recipe-store|listeners?|grace|handles?|argv)\b/i,
+          `en.${key} should not leak developer vocabulary into the page`,
+        );
+      } else {
+        assert.doesNotMatch(
+          value,
+          /监听|宽限期|日志尾部|句柄|环境变量|启动记录存储/,
+          `zh.${key} should not leak developer vocabulary into the page`,
+        );
+      }
+    }
+  }
+});
+
+test('save-safety copy is explicit and forgetting names the saved start method', () => {
+  const source = read('client.js');
+  const dictionaries = extractRuntimeDictionaries(source);
+  const { zh, en } = dictionaries;
+
+  // The stop dialog says what Port Master will try to do, without implying a
+  // pre-check, and never promises restartability. Both confirmation stages
+  // render the note.
+  assert.match(zh['stop.note'], /会尝试记住这次启动方式/);
+  assert.match(zh['stop.note'], /若无法保存/);
+  assert.match(zh['stop.note'], /结束后将不能在这里重新开启/);
+  assert.match(en['stop.note'], /will try to remember how to start this/i);
+  assert.match(en['stop.note'], /if it can’t be saved/i);
+  assert.match(en['stop.note'], /won’t be able to restart it here after stopping/i);
+  assert.doesNotMatch(en['stop.note'], /if port master saved how to start it/i);
+  assert.match(zh['stop.forceBody'], /等待几秒后/);
+  assert.doesNotMatch(zh['stop.forceBody'], /宽限/);
+  assert.match(en['stop.forceBody'], /after a short wait/i);
+  assert.doesNotMatch(en['stop.forceBody'], /grace/i);
+  assert.match(source, /h\('p', \{ className: 'pm-dialog-note' \}, t\('stop\.note'\)\)/);
+  assert.doesNotMatch(source, /confirmStage \? h\('p', \{ className: 'pm-dialog-note' \}/);
+
+  // Forget names its object on the trigger, dialog, confirmation, and result.
+  assert.equal(zh['recent.forget'], '忘记启动方式');
+  assert.equal(en['recent.forget'], 'Forget start method');
+  assert.equal(zh['forget.confirm'], '忘记启动方式');
+  assert.equal(en['forget.confirm'], 'Forget start method');
+  assert.match(zh['forget.title'], /忘记「\{project\}」的启动方式？/);
+  assert.match(en['forget.title'], /Forget the start method for “\{project\}”\?/);
+  assert.match(zh['forget.body'], /将删除保存的启动方式/);
+  assert.match(zh['forget.body'], /无法在「最近结束」中重新开启这个服务/);
+  assert.match(en['forget.body'], /deletes the saved start method/i);
+  assert.match(en['forget.body'], /won’t be able to start this service from Recently stopped afterward/i);
+  assert.match(zh['status.forgot'], /启动方式/);
+  assert.match(en['status.forgot'], /start method/i);
+  assert.match(zh['recent.forgetting'], /启动方式/);
+  assert.match(en['recent.forgetting'], /start method/i);
+});
+
+test('per-card action labels include their project and disclosure targets have room', () => {
+  const source = read('client.js');
+  const css = extractCss(source);
+  const { zh, en } = extractRuntimeDictionaries(source);
+
+  for (const [locale, dictionary] of [['zh', zh], ['en', en]]) {
+    for (const key of ['card.stopLabel', 'starting.cancelLabel', 'recent.restartLabel', 'recent.forgetLabel']) {
+      assert.match(dictionary[key], /\{project\}/, `${locale}.${key} should interpolate the project name`);
+    }
+  }
+  assert.match(zh['card.stopLabel'], /结束「\{project\}」的服务/);
+  assert.match(en['card.stopLabel'], /Stop service for “\{project\}”/);
+  assert.match(zh['starting.cancelLabel'], /停止等待「\{project\}」/);
+  assert.match(en['starting.cancelLabel'], /Stop waiting for “\{project\}”/);
+  assert.match(zh['recent.restartLabel'], /重新开启「\{project\}」/);
+  assert.match(en['recent.restartLabel'], /Start again for “\{project\}”/);
+  assert.match(zh['recent.forgetLabel'], /忘记「\{project\}」的启动方式/);
+  assert.match(en['recent.forgetLabel'], /Forget the start method for “\{project\}”/);
+
+  for (const [name, key] of [
+    ['card.stopLabel', 'card.stop'],
+    ['starting.cancelLabel', 'starting.cancel'],
+    ['recent.restartLabel', 'recent.restart'],
+    ['recent.forgetLabel', 'recent.forget'],
+  ]) {
+    assert.ok(
+      source.includes(`'aria-label': t('${name}', { project })`),
+      `${key} should carry the project-aware accessible name ${name}`,
+    );
+    assert.ok(source.includes(`t('${key}')`), `${key} should keep its plain visible label`);
+  }
+
+  const summaryRule = /\.port-master \.pm-details-summary,\s*\.port-master \.pm-log-summary\s*\{([^}]*)\}/.exec(css);
+  assert.ok(summaryRule, 'client CSS should style the Details and log disclosure summaries');
+  const minHeight = /min-height:\s*(\d+)px/.exec(summaryRule[1]);
+  assert.ok(minHeight && Number(minHeight[1]) >= 32, 'disclosure summaries should have a comfortable hit target');
+  assert.match(summaryRule[1], /padding:\s*8px 2px/);
 });

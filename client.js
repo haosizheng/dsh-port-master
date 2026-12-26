@@ -34,7 +34,8 @@ window.__ModuleLoader__.load({
       'header.refreshing': '刷新中…',
       'header.lastScanned': '上次扫描：{time}',
       'header.notScanned': '尚未扫描',
-      'header.ignored': '另有 {count} 个本地监听未显示。',
+      'header.ignored.one': '另有 {count} 个本地程序未显示。',
+      'header.ignored.other': '另有 {count} 个本地程序未显示。',
       'initial.loading': '正在读取本地服务…',
       'loadError.title': '无法读取本地服务',
       'loadError.background': '刷新失败，正在显示上次结果。',
@@ -48,21 +49,30 @@ window.__ModuleLoader__.load({
       'memory.approx': '约 {amount}',
       'memory.underOne': '少于 1 MB',
       'duration.lessThanMinute': '不到 1 分钟',
-      'duration.minutes': '{minutes} 分钟',
-      'duration.hours': '约 {hours} 小时',
-      'duration.days': '约 {days} 天',
+      'duration.minutes.one': '{minutes} 分钟',
+      'duration.minutes.other': '{minutes} 分钟',
+      'duration.hours.one': '约 {hours} 小时',
+      'duration.hours.other': '约 {hours} 小时',
+      'duration.days.one': '约 {days} 天',
+      'duration.days.other': '约 {days} 天',
       'time.justNow': '刚刚',
-      'time.secondsAgo': '{count} 秒前',
-      'time.minutesAgo': '{count} 分钟前',
-      'time.hoursAgo': '{count} 小时前',
-      'time.daysAgo': '{count} 天前',
+      'time.secondsAgo.one': '{count} 秒前',
+      'time.secondsAgo.other': '{count} 秒前',
+      'time.minutesAgo.one': '{count} 分钟前',
+      'time.minutesAgo.other': '{count} 分钟前',
+      'time.hoursAgo.one': '{count} 小时前',
+      'time.hoursAgo.other': '{count} 小时前',
+      'time.daysAgo.one': '{count} 天前',
+      'time.daysAgo.other': '{count} 天前',
       'card.memoryLabel': '内存',
       'card.uptimeLabel': '已运行',
-      'card.extraPorts': '其他端口：{ports}',
+      'card.extraPorts.one': '还占用端口：{ports}',
+      'card.extraPorts.other': '还占用端口：{ports}',
       'card.details': '详情',
       'card.cwd': '工作目录',
       'card.command': '启动命令（敏感参数已遮盖）',
       'card.stop': '结束服务',
+      'card.stopLabel': '结束「{project}」的服务',
       'source.managed': '由端口管家启动',
       'source.external': '其他方式启动',
       'source.unknown': '本地开发服务',
@@ -79,55 +89,59 @@ window.__ModuleLoader__.load({
       'starting.pending': '仍在启动，尚未检测到端口',
       'starting.started': '开始于 {time}',
       'starting.cancel': '停止等待',
-      'logs.show': '查看日志尾部',
+      'starting.cancelLabel': '停止等待「{project}」',
+      'logs.show': '查看日志',
       'recent.empty': '还没有最近结束的服务。',
       'recent.lastUsed': '上次使用：{time}',
       'recent.restart': '重新开启',
       'recent.restarting': '正在重新开启…',
-      'recent.forget': '忘记',
-      'recent.forgetting': '正在忘记…',
+      'recent.restartLabel': '重新开启「{project}」',
+      'recent.forget': '忘记启动方式',
+      'recent.forgetting': '正在删除启动方式…',
+      'recent.forgetLabel': '忘记「{project}」的启动方式',
       'modal.cancel': '取消',
       'list.separator': '、',
       'stop.title': '结束「{project}」？',
       'stop.body': '将停止 {urls}。内存：{memory}；运行时长：{uptime}。',
-      'stop.note': '如果端口管家记住了启动方式，之后可以在「最近结束」中重新开启。',
+      'stop.note': '端口管家会尝试记住这次启动方式。若无法保存（例如命令含敏感信息），结束后将不能在这里重新开启。',
       'stop.confirm': '结束服务',
       'stop.busy': '正在结束…',
       'stop.forceTitle': '仍在运行，强制结束？',
-      'stop.forceBody': '「{project}」在宽限期后仍未退出。强制结束会立即停止 {urls}，未保存的工作可能丢失。',
+      'stop.forceBody': '「{project}」在等待几秒后仍未退出。强制结束会立即停止 {urls}，未保存的工作可能丢失。',
       'stop.forceConfirm': '强制结束',
       'stop.forceBusy': '正在强制结束…',
       'cancelStart.title': '停止等待「{project}」？',
       'cancelStart.body': '将停止仍在启动的服务，并保留启动方式供之后重新开启。',
       'cancelStart.confirm': '停止等待',
       'cancelStart.busy': '正在停止…',
-      'forget.title': '忘记「{project}」？',
-      'forget.body': '将删除保存的启动方式，之后无法从「最近结束」中重新开启它。',
-      'forget.confirm': '忘记',
-      'forget.busy': '正在忘记…',
+      'forget.title': '忘记「{project}」的启动方式？',
+      'forget.body': '将删除保存的启动方式，之后无法在「最近结束」中重新开启这个服务。',
+      'forget.confirm': '忘记启动方式',
+      'forget.busy': '正在删除启动方式…',
       'status.stoppedSaved': '已结束「{project}」，并记住了启动方式，可在「最近结束」中重新开启。',
       'status.stoppedNotSaved': '已结束「{project}」，但没有记住可用的启动方式。',
       'status.stale': '服务状态已经变化，列表已刷新，请重新确认。',
       'status.restarted': '已重新开启：{url}',
       'status.restartedNoUrl': '服务已重新开启。',
+      'status.restartedPortChanged': '端口 {requestedPort} 当时被占用，服务现在运行在 {url}。',
       'status.restartedNotSaved': '服务已重新开启，但新的启动方式和端口未能保存；下次重新开启可能仍使用旧的启动方式或端口。',
       'status.restartStarting': '服务仍在启动，但暂未检测到端口。',
       'status.cancelStartDone': '已停止等待「{project}」。',
-      'status.cancelStartGone': '这个启动记录已不在启动中。',
-      'status.forgot': '已忘记「{project}」的启动记录。',
-      'status.forgetGone': '这条启动记录已经不存在。',
-      'warning.recipe-store-unavailable': '无法使用启动记录存储；「最近结束」和重新开启可能不可用。',
-      'warning.recipe-store-unreadable': '无法读取保存的启动记录。',
-      'warning.recipe-store-corrupt': '保存的启动记录已损坏，无法读取。',
-      'warning.recipe-store-invalid': '部分保存的启动记录无效。',
-      'warning.recipe-store-too-large': '保存的启动记录过大，无法读取。',
-      'warning.recipe-store-write-failed': '无法写入启动记录存储。',
-      'warning.generic': '部分启动记录暂不可用。',
+      'status.cancelStartGone': '这个服务已不在启动中。',
+      'status.forgot': '已删除「{project}」的启动方式。',
+      'status.forgetGone': '这个启动方式已经不存在了。',
+      'warning.recipe-store-unavailable': '保存的启动方式暂时不可用；「最近结束」和重新开启可能无法使用。',
+      'warning.recipe-store-unreadable': '无法读取保存的启动方式。',
+      'warning.recipe-store-corrupt': '保存的启动方式已损坏，无法读取。',
+      'warning.recipe-store-invalid': '部分保存的启动方式无法使用。',
+      'warning.recipe-store-too-large': '保存的启动方式过大，无法读取。',
+      'warning.recipe-store-write-failed': '无法保存启动方式。',
+      'warning.generic': '部分保存的启动方式暂时不可用。',
       'error.generic': '操作失败，请稍后重试。',
       'error.network': '无法连接到端口管家服务。请确认 DSH 仍在运行，然后重试。',
       'error.unauthorized': '没有权限访问端口管家。请确认已在 DSH 中登录后重试。',
       'error.unreadable': '端口管家返回了无法读取的结果，请重试。',
-      'error.request': '请求无效，请刷新后重试。',
+      'error.request': '请求有误，请刷新后重试。',
       'error.scan': '无法扫描本地服务，请稍后重试。',
       'error.platform': '端口管家目前只支持 macOS。',
       'error.stale': '服务状态已经变化，列表已刷新，请重新确认。',
@@ -139,21 +153,21 @@ window.__ModuleLoader__.load({
       'error.recipeUnavailable': '这个服务的启动方式已不可用。',
       'error.noPort': '原端口和附近端口都不可用，未重新开启服务。',
       'error.startupTimeout': '服务仍在启动，但暂未检测到可访问的端口。',
-      'error.launchFailed': '启动失败，服务在就绪前退出。',
+      'error.launchFailed': '启动失败，服务还没准备好就退出了。',
       'error.stopFailed': '无法停止服务，请重试。',
       'error.stopUnconfirmed': '结束结果未能通过扫描确认，请刷新后查看。',
-      'error.recipeNotFound': '找不到这个启动记录，列表可能已经变化。',
-      'error.storeUnavailable': '启动记录存储不可用，操作未完成。',
+      'error.recipeNotFound': '找不到这个启动方式，列表可能已经变化。',
+      'error.storeUnavailable': '保存的启动方式暂时不可用，操作未完成。',
       'reason.sensitive-argv': '启动命令可能包含敏感信息，因此没有保存启动方式。',
       'reason.ambiguous-command': '无法确定原来的启动方式，因此不能重新开启。',
       'reason.cwd-missing': '项目目录已不存在，因此不能重新开启。',
       'reason.cwd-unreadable': '无法读取项目目录，因此暂时不能重新开启。',
       'reason.executable-missing': '原来的启动程序已不存在，因此不能重新开启。',
-      'reason.invalid-recipe': '保存的启动方式无效，因此不能重新开启。',
+      'reason.invalid-recipe': '保存的启动方式已失效，因此不能重新开启。',
       'reason.no-port-available': '原端口和附近端口都不可用，因此不能重新开启。',
-      'reason.recipe-store-unavailable': '启动记录存储不可用，暂时不能重新开启。',
+      'reason.recipe-store-unavailable': '保存的启动方式暂时不可用，因此不能重新开启。',
       'reason.recipe-store-save-failed': '启动方式未能保存，因此不能重新开启。',
-      'reason.recipe-store-not-retained': '启动方式没有被保留在最近记录中，因此不能重新开启。',
+      'reason.recipe-store-not-retained': '启动方式没有保留在「最近结束」中，因此不能重新开启。',
       'reason.recipe-unavailable': '保存的启动方式当前不可用，因此不能重新开启。',
       'reason.generic': '暂时无法重新开启这个服务。',
     };
@@ -165,7 +179,8 @@ window.__ModuleLoader__.load({
       'header.refreshing': 'Refreshing…',
       'header.lastScanned': 'Last scanned: {time}',
       'header.notScanned': 'Not scanned yet',
-      'header.ignored': '{count} other local listeners are not shown.',
+      'header.ignored.one': '1 other local program is not shown.',
+      'header.ignored.other': '{count} other local programs are not shown.',
       'initial.loading': 'Loading local services…',
       'loadError.title': 'Could not load local services',
       'loadError.background': 'Refresh failed; showing the last result.',
@@ -179,21 +194,30 @@ window.__ModuleLoader__.load({
       'memory.approx': 'about {amount}',
       'memory.underOne': 'under 1 MB',
       'duration.lessThanMinute': 'less than a minute',
-      'duration.minutes': '{minutes} min',
-      'duration.hours': 'about {hours} hr',
-      'duration.days': 'about {days} days',
+      'duration.minutes.one': '1 minute',
+      'duration.minutes.other': '{minutes} minutes',
+      'duration.hours.one': 'about 1 hour',
+      'duration.hours.other': 'about {hours} hours',
+      'duration.days.one': 'about 1 day',
+      'duration.days.other': 'about {days} days',
       'time.justNow': 'just now',
-      'time.secondsAgo': '{count}s ago',
-      'time.minutesAgo': '{count} min ago',
-      'time.hoursAgo': '{count} hr ago',
-      'time.daysAgo': '{count} days ago',
+      'time.secondsAgo.one': '1 second ago',
+      'time.secondsAgo.other': '{count} seconds ago',
+      'time.minutesAgo.one': '1 minute ago',
+      'time.minutesAgo.other': '{count} minutes ago',
+      'time.hoursAgo.one': '1 hour ago',
+      'time.hoursAgo.other': '{count} hours ago',
+      'time.daysAgo.one': '1 day ago',
+      'time.daysAgo.other': '{count} days ago',
       'card.memoryLabel': 'Memory',
       'card.uptimeLabel': 'Running for',
-      'card.extraPorts': 'Also listening: {ports}',
+      'card.extraPorts.one': 'Also uses port {ports}',
+      'card.extraPorts.other': 'Also uses ports {ports}',
       'card.details': 'Details',
       'card.cwd': 'Working directory',
-      'card.command': 'Launch command (sensitive values redacted)',
+      'card.command': 'Start command (sensitive values redacted)',
       'card.stop': 'Stop service',
+      'card.stopLabel': 'Stop service for “{project}”',
       'source.managed': 'Started by Port Master',
       'source.external': 'Started another way',
       'source.unknown': 'Local development service',
@@ -207,52 +231,56 @@ window.__ModuleLoader__.load({
       'framework.django': 'Django app',
       'framework.httpserver': 'Python static server',
       'framework.generic': 'Local development service',
-      'starting.pending': 'Still starting; no listening port detected yet',
+      'starting.pending': 'Still starting; no port detected yet',
       'starting.started': 'Started {time}',
       'starting.cancel': 'Stop waiting',
-      'logs.show': 'Show log tail',
+      'starting.cancelLabel': 'Stop waiting for “{project}”',
+      'logs.show': 'View log',
       'recent.empty': 'No recently stopped services yet.',
       'recent.lastUsed': 'Last used: {time}',
       'recent.restart': 'Start again',
       'recent.restarting': 'Starting again…',
-      'recent.forget': 'Forget',
-      'recent.forgetting': 'Forgetting…',
+      'recent.restartLabel': 'Start again for “{project}”',
+      'recent.forget': 'Forget start method',
+      'recent.forgetting': 'Forgetting start method…',
+      'recent.forgetLabel': 'Forget the start method for “{project}”',
       'modal.cancel': 'Cancel',
       'list.separator': ', ',
       'stop.title': 'Stop “{project}”?',
       'stop.body': 'This will stop {urls}. Memory: {memory}; running for {uptime}.',
-      'stop.note': 'If Port Master saved how to start it, you can start it again from Recently stopped.',
+      'stop.note': 'Port Master will try to remember how to start this. If it can’t be saved (for example, the command contains sensitive information), you won’t be able to restart it here after stopping.',
       'stop.confirm': 'Stop service',
       'stop.busy': 'Stopping…',
       'stop.forceTitle': 'Still running. Force stop?',
-      'stop.forceBody': '“{project}” is still running after the grace period. Forcing it to stop immediately stops {urls}; unsaved work may be lost.',
+      'stop.forceBody': '“{project}” is still running after a short wait. Forcing it to stop immediately stops {urls}; unsaved work may be lost.',
       'stop.forceConfirm': 'Force stop',
       'stop.forceBusy': 'Forcing stop…',
       'cancelStart.title': 'Stop waiting for “{project}”?',
       'cancelStart.body': 'This stops the service that is still starting and keeps its start method for later.',
       'cancelStart.confirm': 'Stop waiting',
       'cancelStart.busy': 'Stopping…',
-      'forget.title': 'Forget “{project}”?',
-      'forget.body': 'This deletes the saved start method. You will not be able to start it again from Recently stopped.',
-      'forget.confirm': 'Forget',
-      'forget.busy': 'Forgetting…',
+      'forget.title': 'Forget the start method for “{project}”?',
+      'forget.body': 'This deletes the saved start method. You won’t be able to start this service from Recently stopped afterward.',
+      'forget.confirm': 'Forget start method',
+      'forget.busy': 'Forgetting start method…',
       'status.stoppedSaved': 'Stopped “{project}” and saved how to start it. You can start it again from Recently stopped.',
       'status.stoppedNotSaved': 'Stopped “{project}”, but no usable start method was saved.',
       'status.stale': 'The service state changed. The list was refreshed; please check again.',
       'status.restarted': 'Started again: {url}',
       'status.restartedNoUrl': 'The service started again.',
+      'status.restartedPortChanged': 'Port {requestedPort} was in use. The service is now at {url}.',
       'status.restartedNotSaved': 'The service started again, but the new start method and port could not be saved. Starting it again later may use the old method or port.',
       'status.restartStarting': 'The service is still starting, and no port has been detected yet.',
       'status.cancelStartDone': 'Stopped waiting for “{project}”.',
       'status.cancelStartGone': 'This service is no longer starting.',
-      'status.forgot': 'Forgot the saved start method for “{project}”.',
+      'status.forgot': 'Deleted the saved start method for “{project}”.',
       'status.forgetGone': 'That saved start method no longer exists.',
-      'warning.recipe-store-unavailable': 'Recipe storage is unavailable; Recently stopped and starting again may not work.',
+      'warning.recipe-store-unavailable': 'Saved start methods are unavailable; Recently stopped and starting again may not work.',
       'warning.recipe-store-unreadable': 'Saved start methods could not be read.',
       'warning.recipe-store-corrupt': 'The saved start methods are damaged and could not be read.',
-      'warning.recipe-store-invalid': 'Some saved start methods are invalid.',
+      'warning.recipe-store-invalid': 'Some saved start methods cannot be used.',
       'warning.recipe-store-too-large': 'The saved start methods are too large to read.',
-      'warning.recipe-store-write-failed': 'Recipe storage could not be written.',
+      'warning.recipe-store-write-failed': 'Saved start methods could not be saved.',
       'warning.generic': 'Some saved start methods are not available.',
       'error.generic': 'The action failed. Try again in a moment.',
       'error.network': 'Could not reach Port Master. Make sure DSH is still running, then try again.',
@@ -274,17 +302,17 @@ window.__ModuleLoader__.load({
       'error.stopFailed': 'The service could not be stopped. Try again.',
       'error.stopUnconfirmed': 'The stop could not be confirmed by a scan. Refresh to see the current state.',
       'error.recipeNotFound': 'That saved start method was not found; the list may have changed.',
-      'error.storeUnavailable': 'Recipe storage is unavailable, so the action was not completed.',
-      'reason.sensitive-argv': 'The launch command may contain sensitive information, so a start method was not saved.',
-      'reason.ambiguous-command': 'The original launch method could not be determined, so it cannot be started again.',
+      'error.storeUnavailable': 'Saved start methods are unavailable, so the action was not completed.',
+      'reason.sensitive-argv': 'The start command may contain sensitive information, so a start method was not saved.',
+      'reason.ambiguous-command': 'The original start command could not be determined, so it cannot be started again.',
       'reason.cwd-missing': 'The project folder no longer exists, so it cannot be started again.',
       'reason.cwd-unreadable': 'The project folder cannot be read, so it cannot be started again right now.',
-      'reason.executable-missing': 'The original launch program is missing, so it cannot be started again.',
-      'reason.invalid-recipe': 'The saved start method is invalid, so it cannot be started again.',
+      'reason.executable-missing': 'The program used to start it is missing, so it cannot be started again.',
+      'reason.invalid-recipe': 'The saved start method is no longer valid, so it cannot be started again.',
       'reason.no-port-available': 'The original port and nearby ports are unavailable, so it cannot be started again.',
-      'reason.recipe-store-unavailable': 'Recipe storage is unavailable, so it cannot be started again right now.',
+      'reason.recipe-store-unavailable': 'Saved start methods are unavailable, so it cannot be started again right now.',
       'reason.recipe-store-save-failed': 'The start method could not be saved, so it cannot be started again.',
-      'reason.recipe-store-not-retained': 'The start method was not kept in recent records, so it cannot be started again.',
+      'reason.recipe-store-not-retained': 'The start method was not kept in Recently stopped, so it cannot be started again.',
       'reason.recipe-unavailable': 'The saved start method is currently unavailable.',
       'reason.generic': 'This service cannot be started again right now.',
     };
@@ -433,15 +461,22 @@ window.__ModuleLoader__.load({
       return t('memory.approx', { amount: `${formatNumber(mb)} MB` });
     }
 
+    // English countable copy needs a singular and a plural key; Chinese uses
+    // the same wording for both counts and defines the same pair of keys.
+    function pluralKey(base, count) {
+      return `${base}.${count === 1 ? 'one' : 'other'}`;
+    }
+
     function formatDuration(milliseconds, t) {
       const ms = Number(milliseconds);
       if (!Number.isFinite(ms)) return t('value.unknown');
       if (ms < 60000) return t('duration.lessThanMinute');
       const minutes = Math.floor(ms / 60000);
-      if (minutes < 60) return t('duration.minutes', { minutes });
+      if (minutes < 60) return t(pluralKey('duration.minutes', minutes), { minutes });
       const hours = Math.floor(minutes / 60);
-      if (hours < 24) return t('duration.hours', { hours });
-      return t('duration.days', { days: Math.floor(hours / 24) });
+      if (hours < 24) return t(pluralKey('duration.hours', hours), { hours });
+      const days = Math.floor(hours / 24);
+      return t(pluralKey('duration.days', days), { days });
     }
 
     function timeAgo(timestamp, now, t) {
@@ -450,12 +485,13 @@ window.__ModuleLoader__.load({
       }
       const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
       if (seconds < 10) return t('time.justNow');
-      if (seconds < 60) return t('time.secondsAgo', { count: seconds });
+      if (seconds < 60) return t(pluralKey('time.secondsAgo', seconds), { count: seconds });
       const minutes = Math.floor(seconds / 60);
-      if (minutes < 60) return t('time.minutesAgo', { count: minutes });
+      if (minutes < 60) return t(pluralKey('time.minutesAgo', minutes), { count: minutes });
       const hours = Math.floor(minutes / 60);
-      if (hours < 24) return t('time.hoursAgo', { count: hours });
-      return t('time.daysAgo', { count: Math.floor(hours / 24) });
+      if (hours < 24) return t(pluralKey('time.hoursAgo', hours), { count: hours });
+      const days = Math.floor(hours / 24);
+      return t(pluralKey('time.daysAgo', days), { count: days });
     }
 
     function primaryPortOf(service) {
@@ -548,16 +584,31 @@ window.__ModuleLoader__.load({
     }
 
     // A successful restart stays a success even when persisting the updated
-    // recipe failed; the save failure is attached as a visible warning detail.
+    // start method failed or the service came up on another port. Each fact
+    // is attached as a visible detail line, and both survive together.
     function restartSuccessStatus(result) {
       const actualUrl = actualUrlFromResult(result);
       const base = actualUrl
         ? { key: 'status.restarted', params: { url: actualUrl } }
         : { key: 'status.restartedNoUrl' };
-      if (isRecord(result.recipeSaveWarning)) {
-        return { tone: 'warning', ...base, detailKey: 'status.restartedNotSaved' };
+      const details = [];
+      const requestedPort = result.requestedPort;
+      const actualPort = result.actualPort;
+      if (
+        actualUrl !== null &&
+        isValidPort(requestedPort) &&
+        isValidPort(actualPort) &&
+        requestedPort !== actualPort
+      ) {
+        details.push({
+          key: 'status.restartedPortChanged',
+          params: { requestedPort, url: actualUrl },
+        });
       }
-      return { tone: 'success', ...base };
+      const saveFailed = isRecord(result.recipeSaveWarning);
+      if (saveFailed) details.push({ key: 'status.restartedNotSaved' });
+      if (details.length === 0) return { tone: 'success', ...base };
+      return { tone: saveFailed ? 'warning' : 'success', ...base, details };
     }
 
     // JSON is parsed on every HTTP status: 4xx/5xx controller results carry the
@@ -922,7 +973,8 @@ window.__ModuleLoader__.load({
   width: fit-content;
   max-width: 100%;
   border-radius: 4px;
-  padding: 2px 0;
+  min-height: 36px;
+  padding: 8px 2px;
   user-select: none;
 }
 .port-master .pm-details-summary:hover,
@@ -1419,7 +1471,7 @@ window.__ModuleLoader__.load({
         { titleId, descriptionId, busy, onCancel, focusKey, fallbackFocusRefs },
         h('h2', { id: titleId, className: 'pm-dialog-title' }, title),
         h('p', { id: descriptionId, className: 'pm-dialog-text' }, body),
-        confirmStage ? h('p', { className: 'pm-dialog-note' }, t('stop.note')) : null,
+        h('p', { className: 'pm-dialog-note' }, t('stop.note')),
         dialog.errorKey
           ? h('p', { className: 'pm-dialog-error', role: 'alert' }, t(dialog.errorKey))
           : null,
@@ -1562,7 +1614,9 @@ window.__ModuleLoader__.load({
           ? h(
               'p',
               { className: 'pm-extra-ports' },
-              t('card.extraPorts', { ports: extraPorts.join(' · ') }),
+              t(pluralKey('card.extraPorts', extraPorts.length), {
+                ports: extraPorts.join(' · '),
+              }),
             )
           : null,
         h(
@@ -1613,6 +1667,7 @@ window.__ModuleLoader__.load({
               onClick: () => onStop(service),
               disabled,
               'aria-haspopup': 'dialog',
+              'aria-label': t('card.stopLabel', { project }),
             },
             t('card.stop'),
           ),
@@ -1660,6 +1715,7 @@ window.__ModuleLoader__.load({
               onClick: () => onCancelStart(entry),
               disabled,
               'aria-haspopup': 'dialog',
+              'aria-label': t('starting.cancelLabel', { project }),
             },
             t('starting.cancel'),
           ),
@@ -1721,6 +1777,7 @@ window.__ModuleLoader__.load({
               disabled: !canRestart || anyBusy || recipeId === null,
               'aria-describedby': !canRestart ? reasonId : undefined,
               'aria-busy': restarting ? 'true' : undefined,
+              'aria-label': t('recent.restartLabel', { project }),
             },
             restarting ? t('recent.restarting') : t('recent.restart'),
           ),
@@ -1732,6 +1789,7 @@ window.__ModuleLoader__.load({
               onClick: () => onForget(entry),
               disabled: anyBusy || recipeId === null,
               'aria-busy': forgetting ? 'true' : undefined,
+              'aria-label': t('recent.forgetLabel', { project }),
             },
             forgetting ? t('recent.forgetting') : t('recent.forget'),
           ),
@@ -1758,6 +1816,13 @@ window.__ModuleLoader__.load({
           role: tone === 'error' ? 'alert' : 'status',
         },
         h('p', { className: 'pm-status-text' }, t(status.key, status.params)),
+        (Array.isArray(status.details) ? status.details : []).map((detail, index) =>
+          h(
+            'p',
+            { key: `detail-${index}`, className: 'pm-status-detail' },
+            t(detail.key, detail.params),
+          ),
+        ),
         status.detailKey
           ? h('p', { className: 'pm-status-detail' }, t(status.detailKey))
           : null,
@@ -2345,7 +2410,7 @@ window.__ModuleLoader__.load({
                   ? h(
                       'p',
                       { className: 'pm-ignored' },
-                      t('header.ignored', { count: ignoredCount }),
+                      t(pluralKey('header.ignored', ignoredCount), { count: ignoredCount }),
                     )
                   : null,
                 warnings.length > 0

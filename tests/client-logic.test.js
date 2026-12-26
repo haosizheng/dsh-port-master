@@ -16,7 +16,7 @@ function loadClientInternals() {
   assert.ok(SOURCE.includes(MARKER), 'client.js should keep its module-loader return marker');
   const instrumented = SOURCE.replace(
     MARKER,
-    "    globalThis.__pmTest = { stopAddressesOf, restartSuccessStatus };\n" + MARKER,
+    "    globalThis.__pmTest = { stopAddressesOf, restartSuccessStatus, formatDuration, timeAgo, pluralKey, DICT_ZH, DICT_EN };\n" + MARKER,
   );
   let definition = null;
   const context = {
@@ -38,6 +38,16 @@ function loadClientInternals() {
   });
   assert.equal(typeof plugin.apply, 'function');
   return context.__pmTest;
+}
+
+function makeT(dictionary) {
+  return (key, params = {}) => {
+    const template = dictionary[key];
+    assert.equal(typeof template, 'string', `dictionary should define ${key}`);
+    return template.replace(/\{([a-zA-Z]+)\}/g, (match, name) =>
+      Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+    );
+  };
 }
 
 test('stopAddressesOf lists the primary address and every additional port on the primary host', () => {
@@ -113,7 +123,7 @@ test('restartSuccessStatus stays successful when the recipe update failed and at
     tone: 'warning',
     key: 'status.restarted',
     params: { url: 'http://localhost:5174' },
-    detailKey: 'status.restartedNotSaved',
+    details: [{ key: 'status.restartedNotSaved' }],
   });
 
   const notSavedNoService = plain(restartSuccessStatus({
@@ -126,7 +136,7 @@ test('restartSuccessStatus stays successful when the recipe update failed and at
     tone: 'warning',
     key: 'status.restarted',
     params: { url: 'http://localhost:5175' },
-    detailKey: 'status.restartedNotSaved',
+    details: [{ key: 'status.restartedNotSaved' }],
   });
 
   const notSavedWithoutUrl = plain(restartSuccessStatus({
@@ -136,7 +146,7 @@ test('restartSuccessStatus stays successful when the recipe update failed and at
   assert.deepEqual(notSavedWithoutUrl, {
     tone: 'warning',
     key: 'status.restartedNoUrl',
-    detailKey: 'status.restartedNotSaved',
+    details: [{ key: 'status.restartedNotSaved' }],
   });
 
   // A legacy/malformed non-object warning is ignored; recipeSaved alone does
@@ -152,4 +162,163 @@ test('restartSuccessStatus stays successful when the recipe update failed and at
     key: 'status.restarted',
     params: { url: 'http://localhost:5176' },
   });
+});
+
+test('restartSuccessStatus explains a changed port and always names only the observed address', () => {
+  const { restartSuccessStatus } = loadClientInternals();
+
+  const fromService = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55642,
+    actualPort: 55643,
+    service: { url: 'http://localhost:55643' },
+    recipeSaved: true,
+  }));
+  assert.deepEqual(fromService, {
+    tone: 'success',
+    key: 'status.restarted',
+    params: { url: 'http://localhost:55643' },
+    details: [{
+      key: 'status.restartedPortChanged',
+      params: { requestedPort: 55642, url: 'http://localhost:55643' },
+    }],
+  });
+
+  const fromSnapshot = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55642,
+    actualPort: 55643,
+    snapshot: {
+      services: [{ url: 'http://127.0.0.1:55643', ports: [55643] }],
+    },
+  }));
+  assert.deepEqual(fromSnapshot, {
+    tone: 'success',
+    key: 'status.restarted',
+    params: { url: 'http://127.0.0.1:55643' },
+    details: [{
+      key: 'status.restartedPortChanged',
+      params: { requestedPort: 55642, url: 'http://127.0.0.1:55643' },
+    }],
+  });
+
+  // The existing actualPort fallback stays the only way to name an address
+  // when the controller sends no service/snapshot URL.
+  const portOnly = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55642,
+    actualPort: 55643,
+  }));
+  assert.deepEqual(portOnly, {
+    tone: 'success',
+    key: 'status.restarted',
+    params: { url: 'http://localhost:55643' },
+    details: [{
+      key: 'status.restartedPortChanged',
+      params: { requestedPort: 55642, url: 'http://localhost:55643' },
+    }],
+  });
+
+  const unchanged = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55642,
+    actualPort: 55642,
+    service: { url: 'http://localhost:55642' },
+  }));
+  assert.deepEqual(unchanged, {
+    tone: 'success',
+    key: 'status.restarted',
+    params: { url: 'http://localhost:55642' },
+  });
+
+  // Without both observed port numbers there is nothing reliable to compare;
+  // never claim the port changed from a guessed value.
+  for (const result of [
+    { ok: true, requestedPort: 55642, service: { url: 'http://localhost:55643' } },
+    { ok: true, actualPort: 55643, service: { url: 'http://localhost:55643' } },
+    { ok: true, requestedPort: '55642', actualPort: 55643, service: { url: 'http://localhost:55643' } },
+  ]) {
+    const status = plain(restartSuccessStatus(result));
+    assert.equal(status.details, undefined);
+  }
+});
+
+test('restartSuccessStatus keeps the changed-port explanation beside a recipe save warning', () => {
+  const { restartSuccessStatus } = loadClientInternals();
+
+  const changedWithWarning = plain(restartSuccessStatus({
+    ok: true,
+    requestedPort: 55642,
+    actualPort: 55643,
+    service: { url: 'http://localhost:55643' },
+    recipeSaved: false,
+    recipeSaveWarning: {
+      code: 'recipe-store-write-failed',
+      message: 'The service started, but the saved start method and port could not be updated.',
+    },
+  }));
+  assert.deepEqual(changedWithWarning, {
+    tone: 'warning',
+    key: 'status.restarted',
+    params: { url: 'http://localhost:55643' },
+    details: [
+      {
+        key: 'status.restartedPortChanged',
+        params: { requestedPort: 55642, url: 'http://localhost:55643' },
+      },
+      { key: 'status.restartedNotSaved' },
+    ],
+  });
+});
+
+test('counted English durations, relative times, and ignored counts have singular forms', () => {
+  const { formatDuration, timeAgo, pluralKey, DICT_ZH, DICT_EN } = loadClientInternals();
+  const en = makeT(plain(DICT_EN));
+  const zh = makeT(plain(DICT_ZH));
+  const MINUTE = 60 * 1000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+  const now = 1_700_000_000_000;
+
+  assert.equal(formatDuration(MINUTE, en), '1 minute');
+  assert.equal(formatDuration(4 * MINUTE, en), '4 minutes');
+  assert.equal(formatDuration(HOUR, en), 'about 1 hour');
+  assert.equal(formatDuration(4 * HOUR, en), 'about 4 hours');
+  assert.equal(formatDuration(DAY, en), 'about 1 day');
+  assert.equal(formatDuration(4 * DAY, en), 'about 4 days');
+
+  assert.equal(timeAgo(now - MINUTE, now, en), '1 minute ago');
+  assert.equal(timeAgo(now - 4 * MINUTE, now, en), '4 minutes ago');
+  assert.equal(timeAgo(now - HOUR, now, en), '1 hour ago');
+  assert.equal(timeAgo(now - 4 * HOUR, now, en), '4 hours ago');
+  assert.equal(timeAgo(now - DAY, now, en), '1 day ago');
+  assert.equal(timeAgo(now - 4 * DAY, now, en), '4 days ago');
+
+  // Every English counted form, including the seconds form that timeAgo's
+  // "just now" threshold currently keeps out of the visible page.
+  const counted = [
+    ['header.ignored', { count: 1 }, '1 other local program is not shown.', { count: 4 }, '4 other local programs are not shown.'],
+    ['duration.minutes', { minutes: 1 }, '1 minute', { minutes: 4 }, '4 minutes'],
+    ['duration.hours', { hours: 1 }, 'about 1 hour', { hours: 4 }, 'about 4 hours'],
+    ['duration.days', { days: 1 }, 'about 1 day', { days: 4 }, 'about 4 days'],
+    ['time.secondsAgo', { count: 1 }, '1 second ago', { count: 4 }, '4 seconds ago'],
+    ['time.minutesAgo', { count: 1 }, '1 minute ago', { count: 4 }, '4 minutes ago'],
+    ['time.hoursAgo', { count: 1 }, '1 hour ago', { count: 4 }, '4 hours ago'],
+    ['time.daysAgo', { count: 1 }, '1 day ago', { count: 4 }, '4 days ago'],
+    ['card.extraPorts', { ports: '5174' }, 'Also uses port 5174', { ports: '5174 · 5175' }, 'Also uses ports 5174 · 5175'],
+  ];
+  for (const [base, oneParams, oneCopy, otherParams, otherCopy] of counted) {
+    assert.equal(pluralKey(base, 1), `${base}.one`);
+    assert.equal(pluralKey(base, 0), `${base}.other`);
+    assert.equal(pluralKey(base, 4), `${base}.other`);
+    assert.equal(en(pluralKey(base, 1), oneParams), oneCopy, `${base} singular English copy`);
+    assert.equal(en(pluralKey(base, 4), otherParams), otherCopy, `${base} plural English copy`);
+  }
+
+  // Chinese copy keeps the same natural wording for both counts.
+  assert.equal(formatDuration(MINUTE, zh), '1 分钟');
+  assert.equal(formatDuration(DAY, zh), '约 1 天');
+  assert.equal(timeAgo(now - HOUR, now, zh), '1 小时前');
+  assert.equal(zh(pluralKey('header.ignored', 1), { count: 1 }), '另有 1 个本地程序未显示。');
+  assert.equal(zh(pluralKey('card.extraPorts', 1), { ports: '5174' }), '还占用端口：5174');
 });

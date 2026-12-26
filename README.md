@@ -4,6 +4,61 @@
 
 > **当前状态：** 代码、自动化测试与真实 macOS 端到端冒烟已通过；已按用户授权安装到当前 desktop profile（`dsh-port-master` 0.1.0，插件状态已生效），`port_master_scan` 与 `port_master_check_port` 两条只读工具已注册。**真实安装后的图形界面验收尚未完成**：桌面控制授权超时，插件管理器显示、侧栏页面、主题、焦点和交互仍待实机确认，不能把静态或纯函数测试当成界面已验收。
 
+## English
+
+### Overview
+
+Port Master is a macOS bundle for DeepSeek Harness (DSH). Its page in the DSH sidebar lists local development websites and services running on this Mac: the project, address, any other ports in use, approximate memory, and uptime. You decide what to do. Port Master never ends a service without your confirmation, never stops other services automatically, and never starts anything unless you ask.
+
+### Install and use
+
+The package is `private: true` and not in the plugin marketplace. Install from this local directory with DSH's plugin manager (Plugins → add plugin → install from local directory), or use a packed/unpacked copy of the repository. Requirements: DSH `^0.3.0-rc.4` and macOS; there are no runtime dependencies, install scripts, or build steps. `package.json` `files` ships the Host entry, `src/`, `client.js`, `cordis.patch.yml`, `locale/*.json`, `icon.svg`, this README, and `LICENSE`.
+
+- The **Port Master** entry in the sidebar opens "Local services". The page reads a snapshot on mount, then refreshes every three seconds while the tab is visible, with Refresh at the top right.
+- Each service card shows the project name, address, other ports it uses, approximate memory, uptime, where it was started, and (under Details) the working directory and start command with likely secrets redacted. One service is one launch root and its child processes; two separate servers in one project are two cards.
+- **Stop service** opens an in-page confirmation listing every address that will be stopped. Cancel has initial focus; Tab stays inside the dialog; Escape and the overlay close it only when idle. If the service is still running after a short wait, a second explicit confirmation offers **Force stop** (SIGKILL). If no start method could be saved, Port Master says so after stopping and cannot reopen that service here.
+- **Recently stopped** lists saved start methods. **Start again** uses the saved method, reports the address it actually observes, and explains when the original port was in use and the service came up somewhere else. If saving the updated method/port fails, both the actual address and the save warning stay visible. **Forget start method** deletes the saved start method, so that service cannot be reopened here afterward.
+- A **Starting** section covers services that were restarted but have no detected port yet. It shows elapsed time and a log you can view. A startup timeout or failure is shown as such, never as success.
+- Loading and refresh failures have readable messages and retry; there is no claim that an empty list means the machine is clean.
+
+### Safety and limits
+
+- Port Master scans only the current user's local TCP listeners, using macOS `lsof`/`ps`. It does not use the network or `sudo` and does not write into your project folders. Protected ports, processes, folders, DSH itself, low ports, other users' processes, databases, proxies, and system services are excluded or protected.
+- A stop acts only on the confirmed service tree (its launch root and controlled descendants). Every change is re-validated with a fresh scan: an outdated target is rejected as stale and must be confirmed again. Stop sends SIGTERM first and waits a short time; only a second explicit confirmation sends SIGKILL to the same target. Success is reported only after a fresh scan shows the target gone and its old ports are no longer held by that service.
+- Services started another way (for example in a terminal) are only stopped when you confirm. Only services Port Master itself started in the current DSH run are ended when the plugin is disabled/reloaded or DSH exits normally. There is no cleanup guarantee after a DSH crash; those processes reappear as external services on the next scan.
+- A saved start method holds only what is needed to start again: the launch root's working directory, project name, executable and argument array, original port, framework, and timestamps. It never stores environment variables, logs, or full output. If arguments look like secrets, no start method is saved: you can still stop the service, but Start again is disabled with an explanation.
+- Starting again does not restore the original terminal environment; a service that depends on it may fail, and the failure log is shown instead of a false success. If the framework does not accept a port argument, changing ports may fail rather than guessing. Port Master does not stop another program that holds the original port.
+- macOS only. Remote hosts, Docker containers, databases, proxies, and system services are not managed. There is no arbitrary command box and no timer-based automatic cleanup. Memory is an approximate snapshot RSS. Logs stay in memory only (about 16 KiB per service), are never written to disk, and are not sent over the network.
+- Model tools are read-only: `port_master_scan` returns a small service list without commands, working directories, PIDs, or logs, and `port_master_check_port({ port })` checks whether a port is in use before you start a server. No model tool can stop, start, restart, or forget anything. V1 does not block Bash commands and cannot force a model to call these tools; only your confirmed click changes a service's state.
+
+### Configuration
+
+Override the `config` on the `port-master` row in your profile; the defaults are in `src/config.js` and `cordis.patch.yml` sets `config: {}`. Invalid numbers fall back to defaults; out-of-range integers are clamped. Configuration warnings go to the Host log only.
+
+| Field | Default | Range and meaning |
+| --- | ---: | --- |
+| `stopGraceMs` | `4000` | `100`–`30000`. How long to wait for exit after SIGTERM (ms). |
+| `startTimeoutMs` | `20000` | `1000`–`120000`. How long to wait for an observed port after Start again (ms). A live process past the timeout stays under Starting. |
+| `recentLimit` | `8` | `1`–`50`. Maximum saved start methods in Recently stopped. |
+| `portSearchSpan` | `20` | `0`–`100`. How far to look for a nearby free port when the original is taken; `0` disables the search. |
+| `protectedPorts` | `[]` | Up to 256 port numbers (1–65535). Listeners on these ports are protected and these ports are not chosen for restart. |
+| `protectedProcesses` | `[]` | Up to 256 process names (≤256 chars) or positive safe-integer PIDs. Matching processes are never listed for stopping. |
+| `protectedCwds` | `[]` | Up to 256 absolute directory paths, normalized and deduplicated. Services under them are protected. |
+
+### Data and privacy
+
+Saved start methods live at `storages/port-master/recipes.json` under the DSH home (`$DSH_HOME` or `~/.dsh`; the profile home when the Host provides one). Writes are atomic. The file contains only the fields needed to start again: no environment variables, logs, or full output. Scan data (PID, argv, working directory) stays in the local Host and the signed-in page; model tools receive only a whitelisted projection. Disabling or uninstalling the plugin does not delete the file; use Forget start method for individual entries, or delete the file by hand once you are sure.
+
+### Verification and removal
+
+Automated checks: `node --check client.js` and `npm test`. `tests/client-static.test.js` is a file-level contract check (manifest, tokens, static copy and structure, icon, metadata, README); it does not render the page or prove installed-DSH appearance, focus, or interaction. Installed-appearance, focus and interaction checks are tracked separately from these automated checks; see the status note above.
+
+To disable or uninstall, use DSH's plugin manager. Normal disable/unload ends only services Port Master started in the current DSH run and keeps the saved start methods. After reinstalling, the page revalidates saved methods (project folder, program, port availability) and shows why unavailable entries cannot be restarted.
+
+---
+
+**中文说明**
+
 ## 安装
 
 当前包标记为 `private: true`，未发布到插件市场，适合从本地目录加载：
@@ -34,7 +89,7 @@
 - 可展开的「详情」：工作目录与启动命令；命令中的疑似令牌、密码等参数值由服务端遮盖；
 - 主要动作「结束服务」。
 
-页面底部是「最近结束」，显示项目名、旧地址、上次使用时间和「重新开启」/「忘记」。当前无法重开时按钮禁用并在卡片上显示具体原因，例如项目目录已不存在、原启动程序缺失、启动命令可能含敏感信息、原端口和附近端口都不可用、启动记录存储不可用等。没有最近记录时显示空状态。
+页面底部是「最近结束」，显示项目名、旧地址、上次使用时间和「重新开启」/「忘记启动方式」。当前无法重开时按钮禁用并在卡片上显示具体原因，例如项目目录已不存在、原启动程序缺失、启动命令可能含敏感信息、原端口和附近端口都不可用、启动记录存储不可用等。没有最近记录时显示空状态。
 
 如果有正在启动的服务，会出现「启动中」区域：显示「仍在启动，尚未检测到端口」、开始时间、可展开的日志尾部，以及「停止等待」。重启超时但仍存活的进程会留在这里，不会被当成成功。
 
@@ -44,20 +99,20 @@
 
 点「结束服务」打开页面内模态对话框（不是浏览器原生确认框）：
 
-- 标题写明项目，正文列出将停止的**全部地址**（一个服务监听多个端口时逐项列出，不只主地址）、近似内存和运行时长，并说明如果记住了启动方式可在「最近结束」中重新开启。
+- 标题写明项目，正文列出将停止的**全部地址**（一个服务监听多个端口时逐项列出，不只主地址）、近似内存和运行时长，并说明端口管家会尝试记住启动方式；若无法保存（例如命令含敏感信息），结束后将不能在这里重新开启。
 - 初始焦点落在安全的「取消」按钮；Tab 焦点限制在对话框内；Escape 和点击遮罩只在非忙碌时取消；关闭后焦点回到原来的触发按钮。确认按钮在请求进行中禁用且文案变为进行中，不能重复提交。
 - 服务端会在执行前重新扫描并核对目标；若目标已消失或改变，旧确认被拒绝，页面关闭弹窗、刷新并提示重新确认（仅 `stale` 走这一流程）。
-- 若服务在宽限期后仍未退出且服务端允许强制结束，弹窗不会直接强杀，而是切换到**第二次明确确认**「仍在运行，强制结束？」；只有再次点击「强制结束」才会发送 `force`。强制结束仍只针对同一服务。
+- 若服务在等待几秒后仍未退出且服务端允许强制结束，弹窗不会直接强杀，而是切换到**第二次明确确认**「仍在运行，强制结束？」；只有再次点击「强制结束」才会发送 `force`。强制结束仍只针对同一服务。
 - 成功结束才关闭弹窗并显示结果；是否记住启动方式会如实说明（「已记住，可重新开启」或「没有记住可用启动方式」）。失败时保留弹窗并显示可读原因。
 
-### 重新开启、忘记与停止等待
+### 重新开启、忘记启动方式与停止等待
 
 - 「重新开启」按条目显示进行中状态（「正在重新开启…」），其他操作在请求期间禁用。请求期间页面暂停轮询，完成后重新读取快照。
-- 重新开启成功后，状态里只展示响应中**实际观察到的**地址（服务结果或 `actualPort`），不会把请求的端口当成成功地址；随后页面刷新并出现新的服务卡片。
-- 如果服务已经成功启动，但把新的启动方式/端口写回启动记录失败（例如换端口后存储写入失败），页面仍显示启动成功及实际地址，同时用警告说明新的启动方式未能保存、下次重新开启可能仍用旧方式或旧端口；不会把它说成启动失败。
+- 重新开启成功后，状态里只展示响应中**实际观察到的**地址（服务结果或 `actualPort`），不会把请求的端口当成成功地址；若原端口当时被占用而换了端口，会明确说明并给出新地址，未换端口时只简短显示实际地址。随后页面刷新并出现新的服务卡片。
+- 如果服务已经成功启动，但把新的启动方式/端口写回启动记录失败（例如换端口后存储写入失败），页面仍显示启动成功及实际地址，同时用警告说明新的启动方式未能保存、下次重新开启可能仍用旧方式或旧端口；不会把它说成启动失败。换端口说明与保存警告会同时保留。
 - 启动超过等待时间但进程仍活着时（`startup-timeout` / `stillRunning`），页面显示「服务仍在启动，暂未检测到端口」并保留启动中卡片与日志，不显示成功。
 - 启动失败时显示可读摘要和可展开的日志尾部；日志只在当前页面内存中显示，不写入本地存储。页面不提供任意命令输入框。
-- 「忘记」需要页面内小确认框；「停止等待」也需要页面内确认再调用取消启动。两者与结束弹窗共享焦点、Escape、遮罩和防重复提交规则，不使用 `window.confirm` / `alert` / `prompt`。
+- 「忘记启动方式」会明确说明将删除保存的启动方式、之后无法在这里重新开启该服务，并需要页面内小确认框；「停止等待」也需要页面内确认再调用取消启动。两者与结束弹窗共享焦点、Escape、遮罩和防重复提交规则，不使用 `window.confirm` / `alert` / `prompt`。
 
 ### 给模型的只读工具
 
@@ -121,7 +176,7 @@ node --check client.js
 npm test
 ```
 
-`tests/client-static.test.js` 是静态契约检查：验证 `package.json` 导出与 `files` 覆盖运行时资源、加载器 id 与无 `@deepseek-ai/dsh-client-*` 导入、仅使用允许的 DSH 主题令牌、页面顶部内边距叠加宿主的 `--dsh-frame-top-clearance`、无原生 `confirm`/`alert`/`prompt`、端点与轮询/中止/焦点/确认相关代码标记、结束确认包含全部地址、重新开启成功时的启动记录保存警告、SVG 的 XML 结构与约束、双语 locale 的 `meta.title`/`meta.description` 且无 `meta.detail`、以及本 README 的内容。`tests/client-logic.test.js` 在 VM 中只执行纯辅助函数（地址列表、重新开启结果状态），不渲染 React。**这些检查不渲染页面，不能证明实际外观、焦点行为或真实安装后的交互。**
+`tests/client-static.test.js` 是静态契约检查：验证 `package.json` 导出与 `files` 覆盖运行时资源、加载器 id 与无 `@deepseek-ai/dsh-client-*` 导入、仅使用允许的 DSH 主题令牌、页面顶部内边距叠加宿主的 `--dsh-frame-top-clearance`、无原生 `confirm`/`alert`/`prompt`、端点与轮询/中止/焦点/确认相关代码标记、结束确认包含全部地址、重新开启成功时的换端口说明与启动记录保存警告、文案的单复数与普通用语、卡片动作的项目化无障碍名称、SVG 的 XML 结构与约束、双语 locale 的 `meta.title`/`meta.description` 且无 `meta.detail`、以及本 README 的内容。`tests/client-logic.test.js` 在 VM 中只执行纯辅助函数（地址列表、时长单复数、重新开启结果与实际端口说明），不渲染 React。**这些检查不渲染页面，不能证明实际外观、焦点行为或真实安装后的交互。**
 
 真实安装后的验收清单（已按授权安装；以下图形界面项尚未完成，不能记为通过）：
 
@@ -129,10 +184,10 @@ npm test
 2. 在浅色/深色主题、中文/英文和窄宽度下检查页面排版、URL 换行、可展开详情与日志、焦点可见轮廓与减少动态效果偏好。
 3. 用一个可清理的临时项目和测试端口验证：扫描出现卡片、确认结束 → 进程退出且端口释放 → 「最近结束」出现记录 → 重新开启后只显示实际观察到的端口；占用原端口时不会误杀占用者。
 4. 验证宽限期后仍运行的进程会进入第二次「仍在运行，强制结束？」确认；确认过期目标被拒绝并刷新；启动超时显示在「启动中」而非成功；失败时能看到日志尾部。
-5. 验证键盘 Tab 循环、Escape/遮罩的忙碌保护、关闭后焦点恢复，以及「忘记」「停止等待」只出现页面内确认框。
+5. 验证键盘 Tab 循环、Escape/遮罩的忙碌保护、关闭后焦点恢复，以及「忘记启动方式」「停止等待」只出现页面内确认框。
 
 ## 卸载与禁用
 
 在 DSH 插件管理中禁用或卸载 `dsh-port-master` 即可。正常禁用/卸载会结束端口管家在当前 DSH 运行中启动并持有的服务；其他方式启动的服务不受影响，继续运行。侧栏入口、页面、两个只读工具与提示会被移除，页面卸载会停止轮询并中止请求。
 
-保存的启动记录位于 DSH 数据目录的 `storages/port-master/recipes.json`，禁用或卸载插件不会自动删除它。可以在页面中逐条「忘记」，或在确认不再需要后手动删除该文件。再次启用/安装后，已有启动记录仍可用于「最近结束」——页面会重新读取并校验项目目录、可执行程序与端口可用性；不可用的记录会保留条目但禁用「重新开启」并说明原因。DSH 异常崩溃后的残留进程不会被自动清理，下次启动时只在扫描结果中以外部服务出现，需要你确认后结束。
+保存的启动记录位于 DSH 数据目录的 `storages/port-master/recipes.json`，禁用或卸载插件不会自动删除它。可以在页面中逐条「忘记启动方式」，或在确认不再需要后手动删除该文件。再次启用/安装后，已有启动记录仍可用于「最近结束」——页面会重新读取并校验项目目录、可执行程序与端口可用性；不可用的记录会保留条目但禁用「重新开启」并说明原因。DSH 异常崩溃后的残留进程不会被自动清理，下次启动时只在扫描结果中以外部服务出现，需要你确认后结束。
