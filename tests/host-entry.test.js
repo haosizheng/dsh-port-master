@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import * as host from '../index.js';
+import { buildServiceSnapshot } from '../src/classify.js';
 import {
   CONFIG_DEFAULTS,
   CONFIG_LIMITS,
@@ -13,6 +14,7 @@ import {
 import {
   RECIPE_STORAGE_PATH,
   buildRuntimeProtection,
+  readProfileContext,
   resolveDshHome,
   resolveRecipeStorePath,
   runtimeProtectionForContext,
@@ -325,6 +327,64 @@ test('resolveDshHome and resolveRecipeStorePath honor DSH_HOME and safe fallback
   );
 });
 
+test('recipe data resolution prefers profileContext.home and fails closed without an absolute home', () => {
+  const profileContext = { home: '/Users/alice/profile-home' };
+
+  assert.equal(
+    resolveDshHome({
+      env: { DSH_HOME: '/tmp/env-home' },
+      homedir: '/Users/alice',
+      profileContext,
+    }),
+    '/Users/alice/profile-home',
+  );
+  assert.equal(
+    resolveRecipeStorePath({ env: {}, homedir: '', profileContext }),
+    '/Users/alice/profile-home/storages/port-master/recipes.json',
+  );
+  assert.equal(
+    resolveRecipeStorePath({
+      env: {},
+      homedir: '/Users/alice',
+      dataDir: '/tmp/port-master-data',
+      profileContext,
+    }),
+    '/tmp/port-master-data/recipes.json',
+  );
+
+  assert.throws(
+    () => resolveDshHome({ env: {}, homedir: '' }),
+    /absolute DSH home/i,
+  );
+  assert.throws(
+    () =>
+      resolveDshHome({
+        env: { DSH_HOME: 'relative-home' },
+        homedir: 'relative-home',
+      }),
+    /absolute DSH home/i,
+  );
+  assert.throws(
+    () =>
+      resolveRecipeStorePath({
+        env: {},
+        homedir: '',
+        profileContext: { home: 'relative-home' },
+      }),
+    /absolute DSH home/i,
+  );
+  assert.throws(
+    () =>
+      resolveRecipeStorePath({
+        env: {},
+        homedir: '',
+        dataDir: 'relative-data',
+        recipesPath: 'relative-recipes.json',
+      }),
+    /absolute DSH home/i,
+  );
+});
+
 test('runtimeProtectionForContext derives DSH dirs, identity, and advertised port', () => {
   const appBundle = '/Applications/DeepSeek Harness.app';
   const resources = '/Applications/DeepSeek Harness.app/Contents/Resources';
@@ -340,8 +400,11 @@ test('runtimeProtectionForContext derives DSH dirs, identity, and advertised por
   };
   const ctx = {
     get(service) {
-      assert.equal(service, 'webApp');
-      return { getAdvertisedUrl: () => 'http://127.0.0.1:49238/' };
+      if (service === 'webApp') {
+        return { getAdvertisedUrl: () => 'http://127.0.0.1:49238/' };
+      }
+      assert.equal(service, 'profileContext');
+      return undefined;
     },
   };
 
@@ -362,6 +425,208 @@ test('runtimeProtectionForContext derives DSH dirs, identity, and advertised por
   );
   assert.ok(!runtime.dshDirs.includes('/usr/local/bin'));
   assert.ok(!runtime.dshDirs.includes('/usr/local/bin/node'));
+});
+
+test('runtime protection uses profileContext facts when Host env has no DSH_* variables', () => {
+  const appBundle = '/Applications/DeepSeek Harness.app';
+  const resources = '/Applications/DeepSeek Harness.app/Contents/Resources';
+  const installDir =
+    '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh';
+  const profileDir = '/Users/alice/.dsh/profiles/desktop';
+  const home = '/Users/alice/.dsh';
+  const profileContext = {
+    name: 'desktop',
+    dir: profileDir,
+    patchPath: `${profileDir}/cordis.patch.yml`,
+    installAnchor: `${installDir}/package.json`,
+    cwd: '/',
+    home,
+    startedBundles: [],
+    overlayPaths: [],
+    telemetryDisabledEnv: undefined,
+  };
+  const ctx = {
+    get(service) {
+      if (service === 'profileContext') return profileContext;
+      if (service === 'webApp') {
+        return { getAdvertisedUrl: () => 'http://127.0.0.1:49238' };
+      }
+      return undefined;
+    },
+  };
+  const options = {
+    env: {},
+    homedir: '/Users/alice',
+    execPath: '/usr/local/bin/node',
+    pid: 4243,
+    uid: 501,
+  };
+  const expectedDirs = [installDir, profileDir, appBundle, resources].sort();
+
+  const runtime = runtimeProtectionForContext(ctx, options);
+  assert.equal(runtime.currentPid, 4243);
+  assert.equal(runtime.uid, 501);
+  assert.deepEqual(runtime.dshPorts, [49238]);
+  assert.deepEqual([...runtime.dshDirs].sort(), expectedDirs);
+  assert.equal(runtime.dshDirs.includes(installDir), true);
+  assert.equal(runtime.dshDirs.includes(`${installDir}/package.json`), false);
+  assert.equal(runtime.dshDirs.includes('/usr/local/bin/node'), false);
+  assert.equal(runtime.dshDirs.includes('/usr/local/bin'), false);
+  assert.equal(runtime.dshDirs.includes(home), false);
+  assert.equal(
+    resolveRecipeStorePath({
+      env: {},
+      homedir: '',
+      profileContext: readProfileContext(ctx),
+    }),
+    '/Users/alice/.dsh/storages/port-master/recipes.json',
+  );
+  assert.equal(
+    readProfileContext({
+      get() {
+        throw new Error('optional service lookup must not escape');
+      },
+    }),
+    undefined,
+  );
+
+  // Facts from the live profile win over potentially stale shell-oriented env.
+  const withStaleEnv = runtimeProtectionForContext(ctx, {
+    ...options,
+    env: {
+      DSH_INSTALL_DIR: '/tmp/stale-install',
+      DSH_PROFILE_DIR: '/tmp/stale-profile',
+      DSH_PROFILE: 'stale',
+      DSH_NODE_EXECUTABLE: '/usr/local/bin/node',
+    },
+  });
+  assert.deepEqual([...withStaleEnv.dshDirs].sort(), expectedDirs);
+
+  // DSH_NODE_EXECUTABLE is shell-tool data. Even when it is a plain Node
+  // executable, it must never become a protected directory.
+  const plainNode = buildRuntimeProtection({
+    env: { DSH_NODE_EXECUTABLE: '/usr/local/bin/node' },
+    homedir: '/Users/alice',
+    execPath: '/usr/local/bin/node',
+    pid: 4244,
+    uid: 501,
+  });
+  assert.deepEqual(plainNode.dshDirs, []);
+});
+
+test('profileContext-derived protection keeps an ordinary Node dev service actionable', () => {
+  const START = 1_700_000_000_000;
+  const bundle = '/Applications/DeepSeek Harness.app';
+  const installDir = `${bundle}/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh`;
+  const profileDir = '/Users/alice/.dsh/profiles/desktop';
+  const profileContext = {
+    name: 'desktop',
+    dir: profileDir,
+    installAnchor: `${installDir}/package.json`,
+    home: '/Users/alice/.dsh',
+  };
+  const ctx = {
+    get(service) {
+      if (service === 'profileContext') return profileContext;
+      if (service === 'webApp') {
+        return { getAdvertisedUrl: () => 'http://127.0.0.1:49238' };
+      }
+      return undefined;
+    },
+  };
+  const runtime = runtimeProtectionForContext(ctx, {
+    env: { DSH_NODE_EXECUTABLE: '/usr/local/bin/node' },
+    homedir: '/Users/alice',
+    execPath: '/usr/local/bin/node',
+    pid: 900,
+    uid: 501,
+  });
+  assert.ok(!runtime.dshDirs.includes('/usr/local/bin/node'));
+  assert.ok(!runtime.dshDirs.includes('/usr/local/bin'));
+
+  const project = '/Users/alice/projects/web-app';
+  const processes = [
+    {
+      pid: 900,
+      ppid: 1,
+      pgid: 900,
+      uid: 501,
+      startedAt: START + 900,
+      rssKb: 800,
+      command: `${bundle}/Contents/MacOS/DeepSeek Harness`,
+      executable: `${bundle}/Contents/MacOS/DeepSeek Harness`,
+    },
+    {
+      pid: 950,
+      ppid: 900,
+      pgid: 950,
+      uid: 501,
+      startedAt: START + 950,
+      rssKb: 100,
+      command: 'zsh -c npm run dev',
+      executable: '/bin/zsh',
+    },
+    {
+      pid: 960,
+      ppid: 950,
+      pgid: 960,
+      uid: 501,
+      startedAt: START + 960,
+      rssKb: 100,
+      command: 'npm run dev',
+      executable: '/usr/local/bin/npm',
+    },
+    {
+      pid: 970,
+      ppid: 960,
+      pgid: 970,
+      uid: 501,
+      startedAt: START + 970,
+      rssKb: 100,
+      command: 'sh -c vite',
+      executable: '/bin/sh',
+    },
+    {
+      pid: 980,
+      ppid: 970,
+      pgid: 980,
+      uid: 501,
+      startedAt: START + 980,
+      rssKb: 300,
+      command: `node ${project}/node_modules/vite/bin/vite.js`,
+      executable: '/usr/local/bin/node',
+    },
+  ];
+  const result = buildServiceSnapshot({
+    listeners: [
+      {
+        pid: 980,
+        command: 'node',
+        user: 'alice',
+        host: '127.0.0.1',
+        port: 5173,
+      },
+    ],
+    processes,
+    cwds: new Map([
+      [960, project],
+      [970, project],
+      [980, project],
+    ]),
+    projectInfos: new Map([
+      [project, { name: 'web-app', framework: 'vite' }],
+    ]),
+    runtime,
+    config: {},
+    now: START + 10_000_000,
+  });
+
+  assert.deepEqual(result.ignored, []);
+  assert.deepEqual(
+    result.services.map((service) => service.rootPid),
+    [960],
+  );
+  assert.deepEqual(result.services[0].ports, [5173]);
 });
 
 test('buildRuntimeProtection stays safe with no DSH env or getter and validates defaults', () => {

@@ -10,6 +10,7 @@ import { createController } from './src/controller.js';
 import { createWebRoute } from './src/http.js';
 import { createRecipeStore } from './src/recipe-store.js';
 import {
+  readProfileContext,
   resolveRecipeStorePath,
   runtimeProtectionForContext,
 } from './src/runtime.js';
@@ -48,17 +49,20 @@ export function apply(ctx, rawConfig = {}) {
     homedir = '';
   }
 
+  const profileContext = readProfileContext(ctx);
   const runtime = runtimeProtectionForContext(ctx, {
     env: process.env,
     homedir,
     execPath: process.execPath,
     pid: process.pid,
+    profileContext,
   });
   const filePath = resolveRecipeStorePath({
     env: process.env,
     homedir,
     dataDir: config.dataDir,
     recipesPath: config.recipesPath,
+    profileContext,
   });
   const store = createRecipeStore({
     filePath,
