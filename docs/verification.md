@@ -499,3 +499,97 @@ cleanup); `node --check client.js`, `node --check src/controller.js` and
   is merely ignored once owned ports are free.
 - No real DSH profile install or installed-GUI verification was performed in
   this round; those remain pending explicit user approval and are not claimed.
+
+## Persistent unresolved-state fix after fourth re-review (2026-12-26)
+
+Scope: one Important retry-path finding from the scoped re-review of the
+retention fix (the retention fix itself was confirmed addressed). Fix commit
+`ff8e0e9` (`fix: persist unresolved fallback state across healthy retries`)
+on `feature/port-master-v1`, on top of `9c9b6e3`. Only `src/controller.js`,
+`tests/controller-restart.test.js` and this record changed; no client, recipe,
+manifest, locale, profile or install changes.
+
+### Finding → fix → regression coverage
+
+Finding: after a fallback `cancelStart` returned `still-running` and retention
+kept the record, a healthy retry recomputed only identity-verified PIDs.
+`terminateManagedRecords` saw `pids.length === 0`, returned `confirmed:true`
+without terminating anything, and because `beforeState` was now non-null
+`cancelStartUnlocked` verified `oldPorts` only via `managedListenerPorts`
+(tracked PIDs). An untracked late listener on the requested port (the `5002`
+case) was missed, `portStillHeld` was false, and `markManagedGone` ran while
+the survivor was alive: the call returned `ok:true`, the recipe became recent,
+and the record was no longer tracked.
+
+Fix (`src/controller.js`):
+- Added a persistent record field `unresolvedFallback` (initialized `false`).
+  `terminateManagedRecords` sets it on every record whenever its pre-kill scan
+  fails and the live-handle fallback is used. `markManagedGone` clears it only
+  when cleanup is verified (or an explicit safe path completes).
+- `cancelStartUnlocked` now runs the known-tree/known-owned-port verification
+  (`knownManagedTree`: identity-verified `knownTree` pids plus
+  `knownPorts`/`actualPort`/`launch.requestedPort`) whenever either the
+  pre-kill scan was unavailable **or** any record is persistently marked
+  `unresolvedFallback`. A healthy retry therefore still signals only
+  identity-verified tracked pids, never an untracked holder; it returns
+  `ok:false, code:'still-running'` and retains the record/recipe while any
+  known owned port remains held, and clears/detaches only once the fresh
+  verification scan proves the known tree and owned ports gone.
+- `disposeUnlocked`: records never marked unresolved keep the existing healthy
+  dispose behavior exactly. Previously unresolved fallback records are cleared
+  only after a fresh verification scan of their known tracked identities and
+  owned ports (in both confirmed and unconfirmed healthy outcomes); a
+  scanner-failure fallback dispose now keeps all records attached instead of
+  claiming cleanup without proof.
+- Normal healthy `stopService`, healthy `cancelStart` for never-unresolved
+  records and healthy `dispose` for never-unresolved records are unchanged.
+
+Tests (`tests/controller-restart.test.js`; count **302 → 303**, +1):
+- Updated “cancelStart fallback verification detects a still-held known owned
+  port after the scanner recovers”: after the fallback `still-running` and
+  hidden-snapshot checks, a healthy retry is now issued while unrelated `6000`
+  still holds `4100`; asserts `ok:false`, `code:'still-running'`,
+  `stillRunning:true`, control only ever signalled `[5000]`, `6000` alive,
+  recipe hidden in the retry snapshot and a subsequent `getSnapshot()`, record
+  retained; only after removing `6000` does a healthy retry return `ok:true`
+  and promote the recipe to recents.
+- Updated “cancelStart fallback verification detects a late listener on the
+  requested launch port after the scanner recovers”: after the fallback
+  outcome, a healthy retry is issued while untracked `5002` is still listening
+  on `4100`; asserts `ok:false`/`still-running`, control pids still `[5000]`,
+  `5002` alive and unsignalled, recipe hidden in the retry snapshot and a
+  second `getSnapshot()`, record retained; only after removing `5002` does a
+  healthy retry return `ok:true` and restore the recipe to recents.
+- Added `healthy dispose keeps an unresolved fallback record until known owned
+  ports are verified free` (+1 test): fallback cancel leaves untracked `5002`
+  on requested `4100`; a healthy `dispose()` while held leaves `5002` alive,
+  keeps the record tracked and recipe hidden; after removing `5002`, a second
+  healthy `dispose()` clears the record and the recipe appears in recents.
+- The tracked-descendant recovery test continues to exercise a healthy retry
+  (which stops verified `5001` and then succeeds) with a genuinely exited root.
+- Observed red before the fix: both port-holder retry tests failed because the
+  healthy retry returned `ok:true` while the holder was alive and the recipe
+  reappeared in recents. After the fix all tests pass.
+
+### Observed results on `ff8e0e9` (macOS / darwin)
+
+| Runtime | Exact command | Observed |
+| --- | --- | --- |
+| PATH Node 20.18.3 | `npm test` | **303 tests, 303 pass, 0 fail, 0 skipped**, exit 0, 4592.1 ms (includes real macOS e2e test) |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **303 tests, 303 pass, 0 fail, 0 skipped**, exit 0, 3999.1 ms |
+| PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3905 ms, ports 49339/49340, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
+| Electron Node 24.22.3 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/e2e-smoke.mjs` | exit 0, `PASS`, 3814 ms, ports 49432/49433, same clean cleanup |
+| PATH Node 20.18.3 | `node --check client.js`, `node --check src/controller.js`, `git diff --check` | all exit 0 |
+
+### Residual behavior notes (persistent unresolved-state round)
+
+- The unresolved flag is persistent per record and survives snapshots and
+  healthy retries; it is cleared only when cleanup is verified by a fresh scan
+  (cancel success or unresolved dispose verification) or by an explicit
+  verified-safe path.
+- Verification remains conservative: an untracked or unrelated holder of a
+  known/requested/actual owned port keeps the record retained and hidden; the
+  holder is never signalled. A scanner-failure `dispose()` now leaves affected
+  records attached rather than claiming cleanup without proof.
+- No real DSH profile install or installed-GUI verification was performed in
+  this round; those remain pending explicit user approval and are not claimed.
