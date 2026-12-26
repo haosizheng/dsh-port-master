@@ -379,6 +379,13 @@ pass.
 | PATH Node 20.18.3 | `node scripts/e2e-smoke.mjs` | exit 0, `Port Master macOS e2e smoke: PASS`, 4019 ms, ephemeral ports 64114/64115, occupant alive/HTTP 200, `disposed=true fixturesGone=true portsFree=true forcedKills=0` |
 | PATH Node 20.18.3 | `node --check client.js`, `node --check src/controller.js`, `git diff --check` | all exit 0 |
 
+Re-run on the docs commit after `360b5e6` (only this record added): Node 20
+`npm test` **302/302 pass**, 5103.4 ms; Electron Node 24 full suite
+**302/302 pass**, 4082.2 ms; `node scripts/e2e-smoke.mjs` PASS, 3950 ms
+(ports 64880/64881, `disposed=true fixturesGone=true portsFree=true
+forcedKills=0`); Electron smoke PASS, 3852 ms (ports 64956/64957, same clean
+cleanup).
+
 ### Residual behavior notes
 
 - The fallback still only signals PIDs whose identity is proven without a
