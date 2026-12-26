@@ -1515,10 +1515,7 @@ test('managed stop keeps tracking when the root exits first and a reparented des
 
   await controller.dispose();
   assert.equal(control.calls.length, 3);
-  assert.deepEqual(
-    [...control.calls[1].pids].sort((a, b) => a - b),
-    [5000, 5001],
-  );
+  assert.deepEqual(control.calls[1].pids, [5001]);
   assert.deepEqual(control.calls[1].options, { force: false, graceMs: 888 });
   assert.deepEqual(control.calls[2].pids, [5001]);
   assert.deepEqual(control.calls[2].options, { force: true, graceMs: 888 });
@@ -1529,6 +1526,143 @@ test('managed stop keeps tracking when the root exits first and a reparented des
   assert.deepEqual(snapshot.starting, []);
   assert.equal(snapshot.recent.length, 1);
   assert.equal(snapshot.recent[0].recipeId, recipe.id);
+});
+
+test('PID recycling: a retained stop never adopts or signals an unrelated tree that reuses the dead root PID, while the cached descendant is still cleaned', async (t) => {
+  const { root, project } = await makeProject(t);
+  const other = path.join(root, 'other');
+  await mkdir(other);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let rootChild = null;
+  const control = {
+    calls: [],
+    async terminatePids(pids, options = {}) {
+      const list = Array.isArray(pids) ? [...pids] : [];
+      control.calls.push({ pids: list, options: { ...options } });
+      if (options.force === true) {
+        world.removePids(list.filter((pid) => world.processes.has(pid)));
+        const remaining = list.filter((pid) => world.processes.has(pid));
+        return { exited: remaining.length === 0, remaining };
+      }
+      if (control.calls.length === 1) {
+        world.removePids([5000]);
+        if (rootChild) {
+          rootChild.emit('exit', 0, null);
+          rootChild.emit('close', 0, null);
+        }
+      }
+      const remaining = list.filter((pid) => world.processes.has(pid));
+      return { exited: remaining.length === 0, remaining };
+    },
+  };
+  const { controller, spawn } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 100, stopGraceMs: 777 },
+    spawnBehavior: {
+      pid: (index) => (index === 0 ? 5000 : 5100),
+      onSpawn({ child, pid }) {
+        if (pid === 5000) {
+          rootChild = child;
+          addService(world, {
+            pid: 5000,
+            cwd: project,
+            ports: [],
+            startedAt: NOW - 5000,
+          });
+          addService(world, {
+            pid: 5001,
+            ppid: 5000,
+            cwd: project,
+            ports: [4100],
+            command: `${NODE} worker.js`,
+            startedAt: NOW - 4000,
+          });
+        } else {
+          addService(world, {
+            pid,
+            cwd: project,
+            ports: [],
+            startedAt: NOW - 3000,
+          });
+        }
+      },
+    },
+  });
+
+  const restarted = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(restarted.ok, true);
+  assert.equal(restarted.actualPort, 4100);
+  assert.equal(restarted.service.source, 'managed');
+
+  const stopped = await controller.stopService({
+    targetId: restarted.service.targetId,
+  });
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.code, 'still-running');
+  assert.equal(world.processes.has(5000), false);
+  assert.equal(world.processes.has(5001), true);
+  world.processes.get(5001).ppid = 1;
+
+  // macOS recycles the dead root PID 5000 for an unrelated process tree.
+  addService(world, {
+    pid: 5000,
+    cwd: other,
+    ports: [4400],
+    command: `${NODE} unrelated.js`,
+    startedAt: NOW + 50_000,
+  });
+  addService(world, {
+    pid: 8001,
+    ppid: 5000,
+    cwd: other,
+    ports: [],
+    command: `${NODE} unrelated-helper.js`,
+    startedAt: NOW + 51_000,
+  });
+
+  const snapshot = await controller.getSnapshot();
+  const byUrl = new Map(snapshot.services.map((service) => [service.url, service]));
+  assert.equal(byUrl.get('http://localhost:4400').source, 'external');
+  assert.equal(byUrl.get('http://localhost:4100').source, 'managed');
+  assert.equal(snapshot.recent.length, 0);
+
+  const refused = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'already-running');
+  assert.equal(spawn.calls.length, 1);
+
+  await controller.dispose();
+  assert.equal(control.calls.length, 3);
+  assert.deepEqual(control.calls[1].pids, [5001]);
+  assert.deepEqual(control.calls[1].options, { force: false, graceMs: 777 });
+  assert.deepEqual(control.calls[2].pids, [5001]);
+  assert.deepEqual(control.calls[2].options, { force: true, graceMs: 777 });
+  assert.equal(
+    control.calls.slice(1).some((call) => call.pids.includes(5000)),
+    false,
+  );
+  assert.equal(
+    control.calls.slice(1).some((call) => call.pids.includes(8001)),
+    false,
+  );
+  assert.equal(world.processes.has(5001), false);
+  assert.equal(world.processes.has(5000), true);
+  assert.equal(world.processes.has(8001), true);
+  assert.equal(
+    world.listeners.some((entry) => entry.pid === 5000 && entry.port === 4400),
+    true,
+  );
+
+  const afterDispose = await controller.getSnapshot();
+  assert.equal(afterDispose.services.length, 1);
+  assert.equal(afterDispose.services[0].url, 'http://localhost:4400');
+  assert.equal(afterDispose.services[0].source, 'external');
+  assert.equal(afterDispose.recent.length, 1);
+  assert.equal(afterDispose.recent[0].recipeId, recipe.id);
 });
 
 test('recent recipes expose honest canRestart reasons for missing, unreadable, invalid, and unavailable-port recipes', async (t) => {

@@ -991,78 +991,69 @@ export function createController({
     child.on('error', onError);
   }
 
-  function ownedTreePids(record, state) {
+  function trackOwnedTree(record, state) {
+    if (!(record.knownTree instanceof Map)) record.knownTree = new Map();
+    const known = record.knownTree;
     const pids = new Set();
-    if (!record || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
-      return pids;
+    if (!Number.isSafeInteger(record.pid) || record.pid <= 0) return pids;
+    if (
+      !known.has(record.pid)
+    ) {
+      known.set(record.pid, null);
     }
-    pids.add(record.pid);
     if (!state || !(state.byPid instanceof Map)) return pids;
+    const byPid = state.byPid;
+
+    // Only processes whose start identity matches a previously observed
+    // managed process may be adopted. The active root may bind its identity
+    // once; an exited/retained root may never claim a recycled PID.
+    for (const [pid, startedAt] of [...known]) {
+      const processRecord = byPid.get(pid);
+      if (!processRecord) continue;
+      if (startedAt === null || startedAt === undefined) {
+        if (
+          pid === record.pid &&
+          !record.exited &&
+          !record.error &&
+          Number.isFinite(processRecord.startedAt)
+        ) {
+          known.set(pid, processRecord.startedAt);
+          pids.add(pid);
+        }
+        continue;
+      }
+      if (
+        Number.isFinite(processRecord.startedAt) &&
+        processRecord.startedAt === startedAt
+      ) {
+        pids.add(pid);
+      }
+    }
+
+    // Walk descendants only from identity-verified managed processes. A
+    // newly discovered child caches the identity it had under that verified
+    // parent; a known PID with a different start time is a recycled stranger
+    // and is neither added nor traversed.
     let changed = true;
     while (changed) {
       changed = false;
-      for (const processRecord of state.byPid.values()) {
+      for (const processRecord of byPid.values()) {
         if (!processRecord) continue;
         const pid = processRecord.pid;
         if (!Number.isSafeInteger(pid) || pid <= 0 || pids.has(pid)) continue;
-        if (pids.has(processRecord.ppid)) {
-          pids.add(pid);
-          changed = true;
-        }
+        if (!pids.has(processRecord.ppid)) continue;
+        if (known.has(pid)) continue;
+        if (!Number.isFinite(processRecord.startedAt)) continue;
+        known.set(pid, processRecord.startedAt);
+        pids.add(pid);
+        changed = true;
       }
     }
     return pids;
-  }
-
-  function trackOwnedTree(record, state) {
-    const tree = ownedTreePids(record, state);
-    if (!(record.knownTree instanceof Map)) record.knownTree = new Map();
-    if (
-      Number.isSafeInteger(record.pid) &&
-      record.pid > 0 &&
-      !record.knownTree.has(record.pid)
-    ) {
-      record.knownTree.set(record.pid, null);
-    }
-    if (state && state.byPid instanceof Map) {
-      for (const pid of tree) {
-        const processRecord = state.byPid.get(pid);
-        const startedAt =
-          processRecord && Number.isFinite(processRecord.startedAt)
-            ? processRecord.startedAt
-            : null;
-        if (
-          !record.knownTree.has(pid) ||
-          record.knownTree.get(pid) === null
-        ) {
-          record.knownTree.set(pid, startedAt);
-        }
-      }
-    }
-    return tree;
   }
 
   function trackedPidsForRecord(record, state) {
-    const pids = new Set(trackOwnedTree(record, state));
-    if (!(record.knownTree instanceof Map)) return pids;
-    if (!state || !(state.byPid instanceof Map)) {
-      for (const pid of record.knownTree.keys()) pids.add(pid);
-      return pids;
-    }
-    for (const [pid, startedAt] of record.knownTree) {
-      const processRecord = state.byPid.get(pid);
-      if (!processRecord) continue;
-      if (
-        startedAt !== null &&
-        startedAt !== undefined &&
-        Number.isFinite(processRecord.startedAt) &&
-        processRecord.startedAt !== startedAt
-      ) {
-        continue;
-      }
-      pids.add(pid);
-    }
-    return pids;
+    return new Set(trackOwnedTree(record, state));
   }
 
   function recordTreeHasLivePid(record, state) {
@@ -1748,9 +1739,6 @@ export function createController({
   function collectManagedPids(records, state) {
     const pids = new Set();
     for (const record of records) {
-      if (Number.isSafeInteger(record.pid) && record.pid > 0) {
-        pids.add(record.pid);
-      }
       for (const pid of trackedPidsForRecord(record, state)) {
         if (Number.isSafeInteger(pid) && pid > 0) pids.add(pid);
       }
@@ -1778,6 +1766,9 @@ export function createController({
       beforeState = await scanState();
     } catch {
       beforeState = null;
+    }
+    if (!beforeState) {
+      return { ok: false, code: 'scan-failed', pids: [], beforeState: null };
     }
     const pids = collectManagedPids(records, beforeState);
     if (pids.length === 0) {
@@ -1857,6 +1848,18 @@ export function createController({
       logTail: record ? record.logTail : '',
     });
     if (signal.aborted || shutdownRequested) return cancelled(null);
+    const retained = managedByRecipe.get(recipeId);
+    if (
+      retained &&
+      retained.retainUntilVerified &&
+      (retained.exited || retained.error)
+    ) {
+      try {
+        reconcileManaged(await scanState());
+      } catch {
+        // Keep the conservative already-running answer if proof is unavailable.
+      }
+    }
     if (managedByRecipe.has(recipeId)) {
       const snapshot = await bestEffortPublicSnapshot();
       return {
