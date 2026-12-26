@@ -1066,6 +1066,38 @@ export function createController({
     return new Set(trackOwnedTree(record, state));
   }
 
+  // Ports a managed record owns once observed or requested: listener ports
+  // seen on its identity-verified tree, its actual ready port, and the port
+  // its launch explicitly requested. A retained record whose root exited must
+  // stay attached while one of these ports is still held, otherwise snapshot
+  // reconciliation would drop the record and re-expose its hidden recipe.
+  function knownRecordPorts(record) {
+    const ports = new Set();
+    if (!record || typeof record !== 'object') return ports;
+    if (record.knownPorts instanceof Set) {
+      for (const port of record.knownPorts) {
+        if (isValidPort(port)) ports.add(port);
+      }
+    }
+    if (isValidPort(record.actualPort)) ports.add(record.actualPort);
+    if (record.launch && isValidPort(record.launch.requestedPort)) {
+      ports.add(record.launch.requestedPort);
+    }
+    return ports;
+  }
+
+  function knownOwnedPortStillHeld(record, state) {
+    if (!state || !Array.isArray(state.listeners)) return true;
+    const ports = knownRecordPorts(record);
+    if (ports.size === 0) return false;
+    for (const entry of state.listeners) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (!isValidPort(entry.port) || !ports.has(entry.port)) continue;
+      return true;
+    }
+    return false;
+  }
+
   function recordTreeHasLivePid(record, state) {
     if (!state || !(state.byPid instanceof Map)) return true;
     const tracked = trackedPidsForRecord(record, state);
@@ -1124,7 +1156,10 @@ export function createController({
           continue;
         }
         trackOwnedTree(record, state);
-        if (!recordTreeHasLivePid(record, state)) {
+        if (
+          !recordTreeHasLivePid(record, state) &&
+          !knownOwnedPortStillHeld(record, state)
+        ) {
           record.retainUntilVerified = false;
           detachManaged(record);
         }
@@ -1845,18 +1880,7 @@ export function createController({
           }
         }
       }
-      if (record.knownPorts instanceof Set) {
-        for (const port of record.knownPorts) {
-          if (isValidPort(port)) ports.add(port);
-        }
-      }
-      if (isValidPort(record.actualPort)) ports.add(record.actualPort);
-      // The port this launch explicitly requested is also owned by the launch
-      // attempt (for example a late descendant that started listening on it
-      // after the last successful scan).
-      if (record.launch && isValidPort(record.launch.requestedPort)) {
-        ports.add(record.launch.requestedPort);
-      }
+      for (const port of knownRecordPorts(record)) ports.add(port);
     }
     return { beforeByPid, pids: [...pids], ports: [...ports] };
   }

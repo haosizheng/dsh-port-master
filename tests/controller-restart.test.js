@@ -121,6 +121,13 @@ function createFakeChild(pid) {
   return child;
 }
 
+function exitFakeChild(child, code = 0) {
+  if (!child) return;
+  child.exitCode = code;
+  child.emit('exit', code, null);
+  child.emit('close', code, null);
+}
+
 function createFakeSpawn(world, behavior = {}) {
   const calls = [];
   function spawn(command, args, options) {
@@ -2137,8 +2144,10 @@ test('cancelStart fallback verification detects a surviving tracked descendant a
   const world = createWorld();
   const store = createFakeStore([recipe]);
   let scanFailed = true;
+  let child = null;
   const control = createFakeControl(world, {
     onTerminate() {
+      exitFakeChild(child);
       scanFailed = false;
     },
   });
@@ -2149,7 +2158,8 @@ test('cancelStart fallback verification detects a surviving tracked descendant a
     config: { startTimeoutMs: 200, stopGraceMs: 50 },
     spawnBehavior: {
       pid: () => 5000,
-      onSpawn() {
+      onSpawn({ child: spawned }) {
+        child = spawned;
         addService(world, {
           pid: 5000,
           cwd: project,
@@ -2193,10 +2203,13 @@ test('cancelStart fallback verification detects a surviving tracked descendant a
     false,
     'recipe must not be promoted while the tracked descendant survives',
   );
+  // The root genuinely exited; the record must remain tracked across later
+  // snapshots because its tracked descendant is still alive.
+  const held = await controller.getSnapshot();
   assert.equal(
-    cancelled.snapshot.starting.some((entry) => entry.recipeId === recipe.id),
-    true,
-    'record remains tracked and visible as still starting',
+    held.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'retained record stays hidden across snapshots while the descendant lives',
   );
 
   // Later cleanup with a healthy scanner stops the surviving tracked tree.
@@ -2204,6 +2217,11 @@ test('cancelStart fallback verification detects a surviving tracked descendant a
   assert.equal(cleaned.ok, true);
   assert.equal(world.processes.has(5001), false);
   assert.deepEqual(control.calls.flatMap((call) => call.pids), [5000, 5001]);
+  assert.equal(
+    cleaned.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    true,
+    'recipe returns to recents once the tracked tree is verified gone',
+  );
 });
 
 test('cancelStart fallback verification detects a still-held known owned port after the scanner recovers', async (t) => {
@@ -2212,8 +2230,10 @@ test('cancelStart fallback verification detects a still-held known owned port af
   const world = createWorld();
   const store = createFakeStore([recipe]);
   let scanFailed = true;
+  let child = null;
   const control = createFakeControl(world, {
     onTerminate() {
+      exitFakeChild(child);
       scanFailed = false;
       // An unrelated process now holds the port the managed service owned.
       addService(world, {
@@ -2233,7 +2253,8 @@ test('cancelStart fallback verification detects a still-held known owned port af
     config: { stopGraceMs: 50 },
     spawnBehavior: {
       pid: () => 5000,
-      onSpawn() {
+      onSpawn({ child: spawned }) {
+        child = spawned;
         addService(world, {
           pid: 5000,
           cwd: project,
@@ -2270,6 +2291,16 @@ test('cancelStart fallback verification detects a still-held known owned port af
     'recipe stays hidden until the known port is verified free',
   );
 
+  // The exited root's record survives snapshot reconciliation while the known
+  // owned port is still held.
+  const held = await controller.getSnapshot();
+  assert.equal(
+    held.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'record stays tracked and hidden while the known owned port is held',
+  );
+  assert.equal(held.starting.length, 0, 'an exited root is not shown as starting');
+
   // Once the known port is no longer held, a healthy cancel can finish the
   // record's cleanup honestly.
   world.removePids([6000]);
@@ -2287,8 +2318,10 @@ test('cancelStart fallback verification detects a late listener on the requested
   const world = createWorld();
   const store = createFakeStore([recipe]);
   let scanFailed = true;
+  let child = null;
   const control = createFakeControl(world, {
     onTerminate() {
+      exitFakeChild(child);
       scanFailed = false;
     },
   });
@@ -2299,7 +2332,8 @@ test('cancelStart fallback verification detects a late listener on the requested
     config: { startTimeoutMs: 200, stopGraceMs: 50 },
     spawnBehavior: {
       pid: () => 5000,
-      onSpawn() {
+      onSpawn({ child: spawned }) {
+        child = spawned;
         addService(world, {
           pid: 5000,
           cwd: project,
@@ -2344,9 +2378,25 @@ test('cancelStart fallback verification detects a late listener on the requested
     false,
     'recipe stays hidden until the requested port is verified free',
   );
+
+  // The exited root's record must survive reconciliation and stay findable
+  // across snapshots while the requested port is still held.
+  const held = await controller.getSnapshot();
   assert.equal(
-    cancelled.snapshot.starting.some((entry) => entry.recipeId === recipe.id),
+    held.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'record stays tracked and hidden while the requested launch port is held',
+  );
+  assert.equal(held.starting.length, 0, 'an exited root is not shown as starting');
+
+  // Once the requested port is released, the retained record can be cancelled
+  // cleanly and its recipe returns to recents.
+  world.removePids([5002]);
+  const cleaned = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(cleaned.ok, true);
+  assert.equal(
+    cleaned.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
     true,
-    'record remains tracked after the unconfirmed cancel',
+    'recipe returns to recents after the released-port cleanup succeeds',
   );
 });
