@@ -1367,6 +1367,95 @@ test('detail.command masks quoted credential URLs, node -e expressions, and quot
   }
 });
 
+test('detail.command masks spaced assignments and credential-shaped tokens in expressions and URL paths', async () => {
+  const cases = [
+    {
+      command: 'node -e "API_KEY = env-secret-alpha"',
+      expected: 'node -e ***',
+      secret: 'env-secret-alpha',
+    },
+    {
+      command: 'node server.js "API_KEY = env-secret-alpha"',
+      expected: 'node server.js ***',
+      secret: 'env-secret-alpha',
+    },
+    {
+      command: 'node server.js "TOKEN = abcdefgh"',
+      expected: 'node server.js ***',
+      secret: 'abcdefgh',
+    },
+    {
+      command: 'node server.js TOKEN = abcdefgh',
+      expected: 'node server.js *** *** ***',
+      secret: 'abcdefgh',
+    },
+    {
+      command: 'node -e "const x = \'API_KEY = env-secret-alpha\'"',
+      expected: 'node -e ***',
+      secret: 'env-secret-alpha',
+    },
+    {
+      command: 'node -e "const k=\'ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa\';fetch(k)"',
+      expected: 'node -e ***',
+      secret: 'ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
+    {
+      command:
+        'node server.js --url http://localhost:3000/ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      expected: 'node server.js --url ***',
+      secret: 'ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
+    {
+      command:
+        'node server.js --url https://example.com/Q2hhbGxlbmdlU2VjcmV0VmFsdWUxMjM0NTY3ODkw',
+      expected: 'node server.js --url ***',
+      secret: 'Q2hhbGxlbmdlU2VjcmV0VmFsdWUxMjM0NTY3ODkw',
+    },
+  ];
+  for (const entry of cases) {
+    const base = serviceFixture({
+      root: { command: entry.command },
+    });
+    const fixture = {
+      ...base,
+      childPid: null,
+      processes: [base.processes[0]],
+      listeners: [base.listeners[0]],
+      cwds: new Map([[ROOT_PID, PROJECT]]),
+    };
+    const { controller } = setup({ fixture });
+    const snapshot = await controller.getSnapshot();
+    assert.equal(snapshot.services.length, 1, entry.command);
+    assert.equal(snapshot.services[0].detail.command, entry.expected);
+    assert.equal(JSON.stringify(snapshot).includes(entry.secret), false);
+  }
+});
+
+test('detail.command keeps ordinary harmless commands readable', async () => {
+  const commands = [
+    'npm run dev -- --host 0.0.0.0 --port 5173',
+    'vite --host 127.0.0.1 --port 5173',
+    'node server.js --url http://localhost:3000/api',
+    'node server.js --host=0.0.0.0 --port=5173 --url=http://localhost:3000/api',
+  ];
+  for (const command of commands) {
+    const base = serviceFixture({
+      root: { command },
+    });
+    const fixture = {
+      ...base,
+      childPid: null,
+      processes: [base.processes[0]],
+      listeners: [base.listeners[0]],
+      cwds: new Map([[ROOT_PID, PROJECT]]),
+    };
+    const { controller } = setup({ fixture });
+    const snapshot = await controller.getSnapshot();
+    assert.equal(snapshot.services.length, 1, command);
+    assert.equal(snapshot.services[0].detail.command, command);
+  }
+});
+
 test('a project metadata lookup failure is not cached and can recover on the next scan', async () => {
   let calls = 0;
   const projectInfo = async (cwd) => {

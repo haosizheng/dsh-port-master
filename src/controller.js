@@ -344,91 +344,81 @@ function splitForRedaction(command) {
   return tokens;
 }
 
-// redactArgv is argv-token based. A ps command string can wrap a credential in
-// quotes, backslashes, or expression punctuation (`fetch('https://...')`), so
-// the sensitive pattern is no longer at the token start. For every variant
-// (original and quote-/backslash-stripped content, including single-part
-// tokens) test the whole content, whitespace parts, and suffixes after
-// expression punctuation. If redacting any variant would change it, hide the
-// whole original token rather than risk leaving part of the credential visible.
-const REDACTION_SEGMENT_DELIMITERS = new Set([
-  '(',
-  '[',
-  '{',
-  '=',
-  ',',
-  ':',
-  ';',
-  '|',
-  '&',
-  '<',
-  '>',
-]);
-const REDACTION_TRAILING_PUNCTUATION = /[\s)\]};,]+$/;
+// Display redaction is fail-closed. A ps command string can wrap credentials
+// in quotes, backslashes, whitespace, assignments, or expression/shell
+// punctuation. Only tokens that are visibly plain (simple path/flag/word
+// characters), visibly a plain URL, or a visibly plain `--flag=value` pass the
+// allowlist. Everything else, and anything redactArgv would change even
+// partially, is hidden as a whole token. No quote-stripping or substring guess
+// can let part of a credential survive in detail.command.
+const SAFE_PLAIN_TOKEN = /^[A-Za-z0-9._~/%+-]+$/;
+const SAFE_URL_TOKEN = /^[a-z][a-z0-9+.-]*:\/\/[A-Za-z0-9._~:/-]+$/i;
+const SAFE_URL_AUTHORITY = /^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/;
+const SAFE_FLAG_ASSIGNMENT = /^--?[A-Za-z][A-Za-z0-9_-]*=(.+)$/;
 
-function redactionVariants(token) {
-  const variants = [token];
-  const unquoted = token.replace(/["'`\\]/g, '');
-  if (unquoted.length > 0 && unquoted !== token) variants.push(unquoted);
-  return variants;
-}
-
-function wouldRedactTokenValue(candidate) {
-  if (typeof candidate !== 'string' || candidate.length === 0) return false;
-  return redactArgv([candidate])[0] !== candidate;
-}
-
-function redactionSegmentNeedsMask(segment) {
-  if (wouldRedactTokenValue(segment)) return true;
-  const trimmed = segment.replace(REDACTION_TRAILING_PUNCTUATION, '');
-  if (
-    trimmed.length > 0 &&
-    trimmed !== segment &&
-    wouldRedactTokenValue(trimmed)
-  ) {
-    return true;
+function isAllowlistedUrlToken(token) {
+  if (typeof token !== 'string' || !SAFE_URL_TOKEN.test(token)) return false;
+  const afterScheme = token.slice(token.indexOf('://') + 3);
+  const slash = afterScheme.indexOf('/');
+  const authority = slash === -1 ? afterScheme : afterScheme.slice(0, slash);
+  if (!SAFE_URL_AUTHORITY.test(authority)) return false;
+  const colon = authority.lastIndexOf(':');
+  const host = colon === -1 ? authority : authority.slice(0, colon);
+  for (const label of host.split('.')) {
+    if (label.length === 0 || redactArgv([label])[0] !== label) return false;
   }
-  for (let index = 1; index < segment.length; index += 1) {
-    if (!REDACTION_SEGMENT_DELIMITERS.has(segment[index - 1])) continue;
-    const suffix = segment.slice(index);
-    if (wouldRedactTokenValue(suffix)) return true;
-    const cleaned = suffix.replace(REDACTION_TRAILING_PUNCTUATION, '');
-    if (
-      cleaned.length > 0 &&
-      cleaned !== suffix &&
-      wouldRedactTokenValue(cleaned)
-    ) {
-      return true;
+  if (slash !== -1) {
+    const path = afterScheme.slice(slash + 1);
+    for (const segment of path.split('/')) {
+      if (segment.length === 0) continue;
+      if (redactArgv([segment])[0] !== segment) return false;
     }
   }
-  return false;
+  return true;
 }
 
-function displayTokenNeedsMask(token) {
-  for (const variant of redactionVariants(token)) {
-    const parts = variant.split(/\s+/).filter(Boolean);
-    if (parts.length === 0) continue;
-    if (parts.length > 1) {
-      const redactedParts = redactArgv(parts);
-      if (redactedParts.some((part, index) => part !== parts[index])) {
-        return true;
-      }
-    }
-    for (const part of parts) {
-      if (redactionSegmentNeedsMask(part)) return true;
-    }
-  }
-  return false;
+function isAllowlistedDisplayToken(token) {
+  if (typeof token !== 'string' || token.length === 0) return false;
+  if (SAFE_PLAIN_TOKEN.test(token) || isAllowlistedUrlToken(token)) return true;
+  const assignment = SAFE_FLAG_ASSIGNMENT.exec(token);
+  if (!assignment) return false;
+  return (
+    SAFE_PLAIN_TOKEN.test(assignment[1]) ||
+    isAllowlistedUrlToken(assignment[1])
+  );
+}
+
+function displayTokenNeedsMask(token, redactedToken) {
+  if (redactedToken !== token) return true;
+  if (!isAllowlistedDisplayToken(token)) return true;
+  // Even an allowlisted shape is hidden if the shared Task 4 redaction rules
+  // consider it sensitive (for example a high-entropy value in a plain flag).
+  return redactArgv([token])[0] !== token;
 }
 
 function redactCommand(command) {
   if (typeof command !== 'string' || command.length === 0) return '';
   const tokens = splitForRedaction(command);
   const redacted = redactArgv(tokens);
-  return redacted
-    .map((token, index) =>
-      displayTokenNeedsMask(tokens[index]) ? REDACTED : token,
-    )
+  const masked = tokens.map((token, index) =>
+    displayTokenNeedsMask(token, redacted[index]),
+  );
+
+  // `NAME = value` is an assignment split across whitespace. Mask the
+  // neighboring parts too when an unsafe token ends or starts with '=', so a
+  // separate value or name token cannot survive next to the hidden operator.
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (typeof token !== 'string' || token.length === 0) continue;
+    if (!masked[index]) continue;
+    if (token.startsWith('=') && index > 0) masked[index - 1] = true;
+    if (token.endsWith('=') && index + 1 < tokens.length) {
+      masked[index + 1] = true;
+    }
+  }
+
+  return tokens
+    .map((token, index) => (masked[index] ? REDACTED : redacted[index]))
     .join(' ');
 }
 
