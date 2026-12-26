@@ -534,9 +534,11 @@ test('README explains install, usage, safety, limits, configuration, data path, 
   }
   assert.ok(english.length >= 5000, 'English guide should be substantive');
   assert.match(english, /macOS only/i);
-  assert.match(english, /never ends a service without your confirmation/i);
-  assert.match(english, /never stops other services automatically/i);
+  assert.match(english, /never ends a service you started another way without your confirmation/i);
+  assert.match(english, /never stops unrelated services/i);
+  assert.match(english, /only cleans up services it started itself when the plugin is disabled or DSH exits normally/i);
   assert.match(english, /never starts anything unless you ask/i);
+  assert.doesNotMatch(english, /never ends a service without your confirmation/i);
   assert.match(english, /no cleanup guarantee after a DSH crash/i);
   assert.match(english, /does not restore the original terminal environment/i);
   assert.match(english, /if arguments look like secrets, no start method is saved/i);
@@ -608,8 +610,8 @@ test('stop confirmation discloses every address and restart success surfaces a r
   assert.equal(dictionaries.en['list.separator'], ', ');
   assert.match(dictionaries.zh['status.restartedNotSaved'], /未能保存/);
   assert.match(dictionaries.en['status.restartedNotSaved'], /could not be saved/);
-  assert.match(dictionaries.zh['status.restartedPortChanged'], /端口 \{port\} 当时被占用[\s\S]*\{url\}/);
-  assert.match(dictionaries.en['status.restartedPortChanged'], /Port \{port\} was in use\. The service is now at \{url\}\./);
+  assert.match(dictionaries.zh['status.restartedPortChanged'], /端口 \{port\} 当时不可用[\s\S]*\{url\}/);
+  assert.match(dictionaries.en['status.restartedPortChanged'], /Port \{port\} was unavailable\. The service is now at \{url\}\./);
 
   // The dialog derives all addresses from the confirmed service snapshot
   // (not from a single url field) and passes them to both confirmation stages.
@@ -726,8 +728,10 @@ test('save-safety copy is explicit and forgetting names the saved start method',
   assert.match(zh['forget.body'], /无法在「最近结束」中重新开启这个服务/);
   assert.match(en['forget.body'], /deletes the saved start method/i);
   assert.match(en['forget.body'], /won’t be able to start this service from Recently stopped afterward/i);
-  assert.match(zh['status.forgot'], /启动方式/);
-  assert.match(en['status.forgot'], /start method/i);
+  assert.match(zh['status.forgot'], /已删除「\{project\}」的启动方式/);
+  assert.match(zh['status.forgot'], /之后不能在这里重新开启这项服务/);
+  assert.match(en['status.forgot'], /Deleted the saved start method for “\{project\}”\./);
+  assert.match(en['status.forgot'], /You can’t reopen this service here afterward\./);
   assert.match(zh['recent.forgetting'], /启动方式/);
   assert.match(en['recent.forgetting'], /start method/i);
 });
@@ -767,6 +771,6 @@ test('per-card action labels include their project and disclosure targets have r
   const summaryRule = /\.port-master \.pm-details-summary,\s*\.port-master \.pm-log-summary\s*\{([^}]*)\}/.exec(css);
   assert.ok(summaryRule, 'client CSS should style the Details and log disclosure summaries');
   const minHeight = /min-height:\s*(\d+)px/.exec(summaryRule[1]);
-  assert.ok(minHeight && Number(minHeight[1]) >= 32, 'disclosure summaries should have a comfortable hit target');
+  assert.ok(minHeight && Number(minHeight[1]) >= 36, 'disclosure summaries should meet the 36px hit target');
   assert.match(summaryRule[1], /padding:\s*8px 2px/);
 });

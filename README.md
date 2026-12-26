@@ -8,7 +8,7 @@
 
 ### Overview
 
-Port Master is a macOS bundle for DeepSeek Harness (DSH). Its page in the DSH sidebar lists local development websites and services running on this Mac: the project, address, any other ports in use, approximate memory, and uptime. You decide what to do. Port Master never ends a service without your confirmation, never stops other services automatically, and never starts anything unless you ask.
+Port Master is a macOS bundle for DeepSeek Harness (DSH). Its page in the DSH sidebar lists local development websites and services running on this Mac: the project, address, any other ports in use, approximate memory, and uptime. You decide what to do. Port Master never ends a service you started another way without your confirmation, and never stops unrelated services. It only cleans up services it started itself when the plugin is disabled or DSH exits normally, and never starts anything unless you ask.
 
 ### Install and use
 
@@ -17,7 +17,7 @@ The package is `private: true` and not in the plugin marketplace. Install from t
 - The **Port Master** entry in the sidebar opens "Local services". The page reads a snapshot on mount, then refreshes every three seconds while the tab is visible, with Refresh at the top right.
 - Each service card shows the project name, address, other ports it uses, approximate memory, uptime, where it was started, and (under Details) the working directory and start command with likely secrets redacted. One service is one launch root and its child processes; two separate servers in one project are two cards.
 - **Stop service** opens an in-page confirmation listing every address that will be stopped. Cancel has initial focus; Tab stays inside the dialog; Escape and the overlay close it only when idle. If the service is still running after a short wait, a second explicit confirmation offers **Force stop** (SIGKILL). If no start method could be saved, Port Master says so after stopping and cannot reopen that service here.
-- **Recently stopped** lists saved start methods. **Start again** uses the saved method, reports the address it actually observes, and explains when the original port was in use and the service came up somewhere else. If saving the updated method/port fails, both the actual address and the save warning stay visible. **Forget start method** deletes the saved start method, so that service cannot be reopened here afterward.
+- **Recently stopped** lists saved start methods. **Start again** uses the saved method, reports the address it actually observes, and explains when the original port was unavailable and the service came up somewhere else. If saving the updated method/port fails, both the actual address and the save warning stay visible. **Forget start method** deletes the saved start method, so that service cannot be reopened here afterward.
 - A **Starting** section covers services that were restarted but have no detected port yet. It shows elapsed time and a log you can view. A startup timeout or failure is shown as such, never as success.
 - Loading and refresh failures have readable messages and retry; there is no claim that an empty list means the machine is clean.
 
@@ -108,7 +108,7 @@ To disable or uninstall, use DSH's plugin manager. Normal disable/unload ends on
 ### 重新开启、忘记启动方式与停止等待
 
 - 「重新开启」按条目显示进行中状态（「正在重新开启…」），其他操作在请求期间禁用。请求期间页面暂停轮询，完成后重新读取快照。
-- 重新开启成功后，状态里只展示响应中**实际观察到的**地址（服务结果或 `actualPort`），不会把请求的端口当成成功地址；若原端口当时被占用而换了端口，会明确说明并给出新地址，未换端口时只简短显示实际地址。随后页面刷新并出现新的服务卡片。
+- 重新开启成功后，状态里只展示响应中**实际观察到的**地址（服务结果或 `actualPort`），不会把请求的端口当成成功地址；若原端口当时不可用而换了端口，会明确说明并给出新地址，未换端口时只简短显示实际地址。随后页面刷新并出现新的服务卡片。
 - 如果服务已经成功启动，但把新的启动方式/端口写回启动记录失败（例如换端口后存储写入失败），页面仍显示启动成功及实际地址，同时用警告说明新的启动方式未能保存、下次重新开启可能仍用旧方式或旧端口；不会把它说成启动失败。换端口说明与保存警告会同时保留。
 - 启动超过等待时间但进程仍活着时（`startup-timeout` / `stillRunning`），页面显示「服务仍在启动，暂未检测到端口」并保留启动中卡片与日志，不显示成功。
 - 启动失败时显示可读摘要和可展开的日志尾部；日志只在当前页面内存中显示，不写入本地存储。页面不提供任意命令输入框。
