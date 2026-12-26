@@ -1,0 +1,2416 @@
+// Port Master browser panel for the DSH Web UI.
+//
+// This file is loaded verbatim by DSH's browser module loader; it is not
+// bundled. React comes from the loader's `require('react')`; no other module
+// is imported. The Host owns scanning, process control, and recipe storage.
+// This page only reads the authenticated /dsh-port-master/api bridge and sends
+// explicit user mutations, revalidated by the Host on every request.
+
+window.__ModuleLoader__.load({
+  id: 'dsh-port-master',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    const NS = 'port-master';
+    const API_BASE = '/dsh-port-master/api';
+    const POLL_INTERVAL_MS = 3000;
+    const FOCUSABLE_SELECTOR = [
+      'button:not([disabled])',
+      '[href]',
+      'input:not([disabled])',
+      'select:not([disabled])',
+      'textarea:not([disabled])',
+      'summary',
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(', ');
+
+    // Runtime dictionaries: BEGIN
+    const DICT_ZH = {
+      'value.unknown': '—',
+      'nav.label': '端口管家',
+      'page.title': '本地服务',
+      'header.refresh': '刷新',
+      'header.refreshing': '刷新中…',
+      'header.lastScanned': '上次扫描：{time}',
+      'header.notScanned': '尚未扫描',
+      'header.ignored': '另有 {count} 个本地监听未显示。',
+      'initial.loading': '正在读取本地服务…',
+      'loadError.title': '无法读取本地服务',
+      'loadError.background': '刷新失败，正在显示上次结果。',
+      'loadError.retry': '重试',
+      'section.starting': '启动中',
+      'section.recent': '最近结束',
+      'section.warnings': '提示',
+      'services.untitled': '未命名本地服务',
+      'services.empty.title': '现在没有需要处理的本地开发服务。',
+      'services.empty.hint': '只列出当前用户启动、看起来是开发服务的程序；系统服务、数据库和代理不会出现在这里。',
+      'memory.approx': '约 {amount}',
+      'memory.underOne': '少于 1 MB',
+      'duration.lessThanMinute': '不到 1 分钟',
+      'duration.minutes': '{minutes} 分钟',
+      'duration.hours': '约 {hours} 小时',
+      'duration.days': '约 {days} 天',
+      'time.justNow': '刚刚',
+      'time.secondsAgo': '{count} 秒前',
+      'time.minutesAgo': '{count} 分钟前',
+      'time.hoursAgo': '{count} 小时前',
+      'time.daysAgo': '{count} 天前',
+      'card.memoryLabel': '内存',
+      'card.uptimeLabel': '已运行',
+      'card.extraPorts': '其他端口：{ports}',
+      'card.details': '详情',
+      'card.cwd': '工作目录',
+      'card.command': '启动命令（敏感参数已遮盖）',
+      'card.stop': '结束服务',
+      'source.managed': '由端口管家启动',
+      'source.external': '其他方式启动',
+      'source.unknown': '本地开发服务',
+      'framework.vite': 'Vite 网站',
+      'framework.next': 'Next.js 网站',
+      'framework.astro': 'Astro 网站',
+      'framework.nuxt': 'Nuxt 网站',
+      'framework.flask': 'Flask 应用',
+      'framework.fastapi': 'FastAPI 应用',
+      'framework.uvicorn': 'Uvicorn 服务',
+      'framework.django': 'Django 应用',
+      'framework.httpserver': 'Python 静态服务器',
+      'framework.generic': '本地开发服务',
+      'starting.pending': '仍在启动，尚未检测到端口',
+      'starting.started': '开始于 {time}',
+      'starting.cancel': '停止等待',
+      'logs.show': '查看日志尾部',
+      'recent.empty': '还没有最近结束的服务。',
+      'recent.lastUsed': '上次使用：{time}',
+      'recent.restart': '重新开启',
+      'recent.restarting': '正在重新开启…',
+      'recent.forget': '忘记',
+      'recent.forgetting': '正在忘记…',
+      'modal.cancel': '取消',
+      'stop.title': '结束「{project}」？',
+      'stop.body': '将停止 {url}。内存：{memory}；运行时长：{uptime}。',
+      'stop.note': '如果端口管家记住了启动方式，之后可以在「最近结束」中重新开启。',
+      'stop.confirm': '结束服务',
+      'stop.busy': '正在结束…',
+      'stop.forceTitle': '仍在运行，强制结束？',
+      'stop.forceBody': '「{project}」在宽限期后仍未退出。强制结束会立即终止它，未保存的工作可能丢失。',
+      'stop.forceConfirm': '强制结束',
+      'stop.forceBusy': '正在强制结束…',
+      'cancelStart.title': '停止等待「{project}」？',
+      'cancelStart.body': '将停止仍在启动的服务，并保留启动方式供之后重新开启。',
+      'cancelStart.confirm': '停止等待',
+      'cancelStart.busy': '正在停止…',
+      'forget.title': '忘记「{project}」？',
+      'forget.body': '将删除保存的启动方式，之后无法从「最近结束」中重新开启它。',
+      'forget.confirm': '忘记',
+      'forget.busy': '正在忘记…',
+      'status.stoppedSaved': '已结束「{project}」，并记住了启动方式，可在「最近结束」中重新开启。',
+      'status.stoppedNotSaved': '已结束「{project}」，但没有记住可用的启动方式。',
+      'status.stale': '服务状态已经变化，列表已刷新，请重新确认。',
+      'status.restarted': '已重新开启：{url}',
+      'status.restartedNoUrl': '服务已重新开启。',
+      'status.restartStarting': '服务仍在启动，但暂未检测到端口。',
+      'status.cancelStartDone': '已停止等待「{project}」。',
+      'status.cancelStartGone': '这个启动记录已不在启动中。',
+      'status.forgot': '已忘记「{project}」的启动记录。',
+      'status.forgetGone': '这条启动记录已经不存在。',
+      'warning.recipe-store-unavailable': '无法使用启动记录存储；「最近结束」和重新开启可能不可用。',
+      'warning.recipe-store-unreadable': '无法读取保存的启动记录。',
+      'warning.recipe-store-corrupt': '保存的启动记录已损坏，无法读取。',
+      'warning.recipe-store-invalid': '部分保存的启动记录无效。',
+      'warning.recipe-store-too-large': '保存的启动记录过大，无法读取。',
+      'warning.recipe-store-write-failed': '无法写入启动记录存储。',
+      'warning.generic': '部分启动记录暂不可用。',
+      'error.generic': '操作失败，请稍后重试。',
+      'error.network': '无法连接到端口管家服务。请确认 DSH 仍在运行，然后重试。',
+      'error.unauthorized': '没有权限访问端口管家。请确认已在 DSH 中登录后重试。',
+      'error.unreadable': '端口管家返回了无法读取的结果，请重试。',
+      'error.request': '请求无效，请刷新后重试。',
+      'error.scan': '无法扫描本地服务，请稍后重试。',
+      'error.platform': '端口管家目前只支持 macOS。',
+      'error.stale': '服务状态已经变化，列表已刷新，请重新确认。',
+      'error.stillRunning': '服务仍在运行，操作未生效。',
+      'error.stillRunningForce': '强制结束未生效，服务仍在运行。',
+      'error.stillRunningNoForce': '服务或原端口仍在运行，结束无法确认。请稍后重试。',
+      'error.alreadyRunning': '这个服务已经在运行。',
+      'error.notRunning': '这个服务已不在运行中。',
+      'error.recipeUnavailable': '这个服务的启动方式已不可用。',
+      'error.noPort': '原端口和附近端口都不可用，未重新开启服务。',
+      'error.startupTimeout': '服务仍在启动，但暂未检测到可访问的端口。',
+      'error.launchFailed': '启动失败，服务在就绪前退出。',
+      'error.stopFailed': '无法停止服务，请重试。',
+      'error.stopUnconfirmed': '结束结果未能通过扫描确认，请刷新后查看。',
+      'error.recipeNotFound': '找不到这个启动记录，列表可能已经变化。',
+      'error.storeUnavailable': '启动记录存储不可用，操作未完成。',
+      'reason.sensitive-argv': '启动命令可能包含敏感信息，因此没有保存启动方式。',
+      'reason.ambiguous-command': '无法确定原来的启动方式，因此不能重新开启。',
+      'reason.cwd-missing': '项目目录已不存在，因此不能重新开启。',
+      'reason.cwd-unreadable': '无法读取项目目录，因此暂时不能重新开启。',
+      'reason.executable-missing': '原来的启动程序已不存在，因此不能重新开启。',
+      'reason.invalid-recipe': '保存的启动方式无效，因此不能重新开启。',
+      'reason.no-port-available': '原端口和附近端口都不可用，因此不能重新开启。',
+      'reason.recipe-store-unavailable': '启动记录存储不可用，暂时不能重新开启。',
+      'reason.recipe-store-save-failed': '启动方式未能保存，因此不能重新开启。',
+      'reason.recipe-store-not-retained': '启动方式没有被保留在最近记录中，因此不能重新开启。',
+      'reason.recipe-unavailable': '保存的启动方式当前不可用，因此不能重新开启。',
+      'reason.generic': '暂时无法重新开启这个服务。',
+    };
+    const DICT_EN = {
+      'value.unknown': '—',
+      'nav.label': 'Port Master',
+      'page.title': 'Local services',
+      'header.refresh': 'Refresh',
+      'header.refreshing': 'Refreshing…',
+      'header.lastScanned': 'Last scanned: {time}',
+      'header.notScanned': 'Not scanned yet',
+      'header.ignored': '{count} other local listeners are not shown.',
+      'initial.loading': 'Loading local services…',
+      'loadError.title': 'Could not load local services',
+      'loadError.background': 'Refresh failed; showing the last result.',
+      'loadError.retry': 'Retry',
+      'section.starting': 'Starting',
+      'section.recent': 'Recently stopped',
+      'section.warnings': 'Notes',
+      'services.untitled': 'Untitled local service',
+      'services.empty.title': 'There are no local development services that need attention right now.',
+      'services.empty.hint': 'Only programs started by you that look like development services are listed; system services, databases, and proxies are not shown here.',
+      'memory.approx': 'about {amount}',
+      'memory.underOne': 'under 1 MB',
+      'duration.lessThanMinute': 'less than a minute',
+      'duration.minutes': '{minutes} min',
+      'duration.hours': 'about {hours} hr',
+      'duration.days': 'about {days} days',
+      'time.justNow': 'just now',
+      'time.secondsAgo': '{count}s ago',
+      'time.minutesAgo': '{count} min ago',
+      'time.hoursAgo': '{count} hr ago',
+      'time.daysAgo': '{count} days ago',
+      'card.memoryLabel': 'Memory',
+      'card.uptimeLabel': 'Running for',
+      'card.extraPorts': 'Also listening: {ports}',
+      'card.details': 'Details',
+      'card.cwd': 'Working directory',
+      'card.command': 'Launch command (sensitive values redacted)',
+      'card.stop': 'Stop service',
+      'source.managed': 'Started by Port Master',
+      'source.external': 'Started another way',
+      'source.unknown': 'Local development service',
+      'framework.vite': 'Vite site',
+      'framework.next': 'Next.js site',
+      'framework.astro': 'Astro site',
+      'framework.nuxt': 'Nuxt site',
+      'framework.flask': 'Flask app',
+      'framework.fastapi': 'FastAPI app',
+      'framework.uvicorn': 'Uvicorn service',
+      'framework.django': 'Django app',
+      'framework.httpserver': 'Python static server',
+      'framework.generic': 'Local development service',
+      'starting.pending': 'Still starting; no listening port detected yet',
+      'starting.started': 'Started {time}',
+      'starting.cancel': 'Stop waiting',
+      'logs.show': 'Show log tail',
+      'recent.empty': 'No recently stopped services yet.',
+      'recent.lastUsed': 'Last used: {time}',
+      'recent.restart': 'Start again',
+      'recent.restarting': 'Starting again…',
+      'recent.forget': 'Forget',
+      'recent.forgetting': 'Forgetting…',
+      'modal.cancel': 'Cancel',
+      'stop.title': 'Stop “{project}”?',
+      'stop.body': 'This will stop {url}. Memory: {memory}; running for {uptime}.',
+      'stop.note': 'If Port Master saved how to start it, you can start it again from Recently stopped.',
+      'stop.confirm': 'Stop service',
+      'stop.busy': 'Stopping…',
+      'stop.forceTitle': 'Still running. Force stop?',
+      'stop.forceBody': '“{project}” is still running after the grace period. Forcing it to stop ends it immediately; unsaved work may be lost.',
+      'stop.forceConfirm': 'Force stop',
+      'stop.forceBusy': 'Forcing stop…',
+      'cancelStart.title': 'Stop waiting for “{project}”?',
+      'cancelStart.body': 'This stops the service that is still starting and keeps its start method for later.',
+      'cancelStart.confirm': 'Stop waiting',
+      'cancelStart.busy': 'Stopping…',
+      'forget.title': 'Forget “{project}”?',
+      'forget.body': 'This deletes the saved start method. You will not be able to start it again from Recently stopped.',
+      'forget.confirm': 'Forget',
+      'forget.busy': 'Forgetting…',
+      'status.stoppedSaved': 'Stopped “{project}” and saved how to start it. You can start it again from Recently stopped.',
+      'status.stoppedNotSaved': 'Stopped “{project}”, but no usable start method was saved.',
+      'status.stale': 'The service state changed. The list was refreshed; please check again.',
+      'status.restarted': 'Started again: {url}',
+      'status.restartedNoUrl': 'The service started again.',
+      'status.restartStarting': 'The service is still starting, and no port has been detected yet.',
+      'status.cancelStartDone': 'Stopped waiting for “{project}”.',
+      'status.cancelStartGone': 'This service is no longer starting.',
+      'status.forgot': 'Forgot the saved start method for “{project}”.',
+      'status.forgetGone': 'That saved start method no longer exists.',
+      'warning.recipe-store-unavailable': 'Recipe storage is unavailable; Recently stopped and starting again may not work.',
+      'warning.recipe-store-unreadable': 'Saved start methods could not be read.',
+      'warning.recipe-store-corrupt': 'The saved start methods are damaged and could not be read.',
+      'warning.recipe-store-invalid': 'Some saved start methods are invalid.',
+      'warning.recipe-store-too-large': 'The saved start methods are too large to read.',
+      'warning.recipe-store-write-failed': 'Recipe storage could not be written.',
+      'warning.generic': 'Some saved start methods are not available.',
+      'error.generic': 'The action failed. Try again in a moment.',
+      'error.network': 'Could not reach Port Master. Make sure DSH is still running, then try again.',
+      'error.unauthorized': 'Port Master cannot be accessed. Make sure you are signed in to DSH, then try again.',
+      'error.unreadable': 'Port Master returned a result that could not be read. Try again.',
+      'error.request': 'The request was not valid. Refresh and try again.',
+      'error.scan': 'Local services could not be scanned. Try again in a moment.',
+      'error.platform': 'Port Master currently supports macOS only.',
+      'error.stale': 'The service state changed. The list was refreshed; please check again.',
+      'error.stillRunning': 'The service is still running, so the action did not take effect.',
+      'error.stillRunningForce': 'The force stop did not take effect; the service is still running.',
+      'error.stillRunningNoForce': 'The service or its old port is still active, so the stop could not be confirmed. Try again shortly.',
+      'error.alreadyRunning': 'This service is already running.',
+      'error.notRunning': 'This service is no longer running.',
+      'error.recipeUnavailable': 'The start method for this service is no longer usable.',
+      'error.noPort': 'The original port and nearby ports are unavailable, so the service was not started.',
+      'error.startupTimeout': 'The service is still starting, but no reachable port has been detected yet.',
+      'error.launchFailed': 'The service failed to start or exited before it was ready.',
+      'error.stopFailed': 'The service could not be stopped. Try again.',
+      'error.stopUnconfirmed': 'The stop could not be confirmed by a scan. Refresh to see the current state.',
+      'error.recipeNotFound': 'That saved start method was not found; the list may have changed.',
+      'error.storeUnavailable': 'Recipe storage is unavailable, so the action was not completed.',
+      'reason.sensitive-argv': 'The launch command may contain sensitive information, so a start method was not saved.',
+      'reason.ambiguous-command': 'The original launch method could not be determined, so it cannot be started again.',
+      'reason.cwd-missing': 'The project folder no longer exists, so it cannot be started again.',
+      'reason.cwd-unreadable': 'The project folder cannot be read, so it cannot be started again right now.',
+      'reason.executable-missing': 'The original launch program is missing, so it cannot be started again.',
+      'reason.invalid-recipe': 'The saved start method is invalid, so it cannot be started again.',
+      'reason.no-port-available': 'The original port and nearby ports are unavailable, so it cannot be started again.',
+      'reason.recipe-store-unavailable': 'Recipe storage is unavailable, so it cannot be started again right now.',
+      'reason.recipe-store-save-failed': 'The start method could not be saved, so it cannot be started again.',
+      'reason.recipe-store-not-retained': 'The start method was not kept in recent records, so it cannot be started again.',
+      'reason.recipe-unavailable': 'The saved start method is currently unavailable.',
+      'reason.generic': 'This service cannot be started again right now.',
+    };
+    // Runtime dictionaries: END
+
+    const ERROR_COPY_KEYS = {
+      'network-error': 'error.network',
+      'unreadable-response': 'error.unreadable',
+      unauthorized: 'error.unauthorized',
+      forbidden: 'error.unauthorized',
+      'scan-failed': 'error.scan',
+      SCAN_UNSUPPORTED_PLATFORM: 'error.platform',
+      SCAN_LSOF_FAILED: 'error.scan',
+      SCAN_PS_FAILED: 'error.scan',
+      SCAN_CWD_FAILED: 'error.scan',
+      stale: 'error.stale',
+      'still-running': 'error.stillRunning',
+      'already-running': 'error.alreadyRunning',
+      'not-running': 'error.notRunning',
+      'recipe-unavailable': 'error.recipeUnavailable',
+      'no-port-available': 'error.noPort',
+      'startup-timeout': 'error.startupTimeout',
+      'launch-failed': 'error.launchFailed',
+      'stop-failed': 'error.stopFailed',
+      'stop-unconfirmed': 'error.stopUnconfirmed',
+      'recipe-not-found': 'error.recipeNotFound',
+      'recipe-store-unavailable': 'error.storeUnavailable',
+      'recipe-store-write-failed': 'error.storeUnavailable',
+      'recipe-store-unreadable': 'error.storeUnavailable',
+      'invalid-request': 'error.request',
+      'invalid-json': 'error.request',
+      'invalid-target': 'error.request',
+      'invalid-recipe-id': 'error.request',
+      'method-not-allowed': 'error.request',
+      'not-found': 'error.request',
+      'body-too-large': 'error.request',
+      'internal-error': 'error.generic',
+    };
+
+    const REASON_COPY_KEYS = {
+      'sensitive-argv': 'reason.sensitive-argv',
+      'ambiguous-command': 'reason.ambiguous-command',
+      'cwd-missing': 'reason.cwd-missing',
+      'cwd-unreadable': 'reason.cwd-unreadable',
+      'executable-missing': 'reason.executable-missing',
+      'invalid-recipe': 'reason.invalid-recipe',
+      'invalid-input': 'reason.invalid-recipe',
+      'no-port-available': 'reason.no-port-available',
+      'recipe-store-unavailable': 'reason.recipe-store-unavailable',
+      'recipe-store-corrupt': 'reason.recipe-store-unavailable',
+      'recipe-store-invalid': 'reason.recipe-store-unavailable',
+      'recipe-store-too-large': 'reason.recipe-store-unavailable',
+      'recipe-store-save-failed': 'reason.recipe-store-save-failed',
+      'recipe-store-write-failed': 'reason.recipe-store-save-failed',
+      'recipe-store-not-retained': 'reason.recipe-store-not-retained',
+      'recipe-unavailable': 'reason.recipe-unavailable',
+    };
+
+    const WARNING_COPY_KEYS = {
+      'recipe-store-unavailable': 'warning.recipe-store-unavailable',
+      'recipe-store-unreadable': 'warning.recipe-store-unreadable',
+      'recipe-store-corrupt': 'warning.recipe-store-corrupt',
+      'recipe-store-invalid': 'warning.recipe-store-invalid',
+      'recipe-store-too-large': 'warning.recipe-store-too-large',
+      'recipe-store-write-failed': 'warning.recipe-store-write-failed',
+    };
+
+    const FRAMEWORK_COPY_KEYS = {
+      vite: 'framework.vite',
+      next: 'framework.next',
+      'next.js': 'framework.next',
+      astro: 'framework.astro',
+      nuxt: 'framework.nuxt',
+      flask: 'framework.flask',
+      fastapi: 'framework.fastapi',
+      uvicorn: 'framework.uvicorn',
+      django: 'framework.django',
+      'http.server': 'framework.httpserver',
+    };
+
+    function hasOwn(object, key) {
+      return Object.prototype.hasOwnProperty.call(object, key);
+    }
+
+    function isRecord(value) {
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function trimmedText(value) {
+      return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+    }
+
+    function displayProject(value, t) {
+      return trimmedText(value) || t('services.untitled');
+    }
+
+    function isValidPort(value) {
+      return Number.isInteger(value) && value >= 1 && value <= 65535;
+    }
+
+    function errorCopyKey(code) {
+      return typeof code === 'string' && hasOwn(ERROR_COPY_KEYS, code) ? ERROR_COPY_KEYS[code] : 'error.generic';
+    }
+
+    function reasonCopyKey(reason) {
+      return typeof reason === 'string' && hasOwn(REASON_COPY_KEYS, reason) ? REASON_COPY_KEYS[reason] : 'reason.generic';
+    }
+
+    function warningCopyKey(code) {
+      return typeof code === 'string' && hasOwn(WARNING_COPY_KEYS, code) ? WARNING_COPY_KEYS[code] : 'warning.generic';
+    }
+
+    function frameworkCopyKey(framework) {
+      if (typeof framework !== 'string') return 'framework.generic';
+      const normalized = framework.trim().toLowerCase();
+      return hasOwn(FRAMEWORK_COPY_KEYS, normalized) ? FRAMEWORK_COPY_KEYS[normalized] : 'framework.generic';
+    }
+
+    function sourceCopyKey(source) {
+      if (source === 'managed') return 'source.managed';
+      if (source === 'external') return 'source.external';
+      return 'source.unknown';
+    }
+
+    function safeHttpUrl(value) {
+      const candidate = trimmedText(value);
+      if (candidate === null) return null;
+      try {
+        const parsed = new URL(candidate);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? candidate : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function formatNumber(value) {
+      const rounded = Math.round(value * 10) / 10;
+      return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    }
+
+    // Approximate service-tree RSS. Values below 1 MB never render as "0 MB".
+    function formatMemory(memoryMb, t) {
+      const mb = typeof memoryMb === 'number' ? memoryMb : Number(memoryMb);
+      if (!Number.isFinite(mb) || mb < 0) return t('value.unknown');
+      if (mb < 1) return t('memory.underOne');
+      return t('memory.approx', { amount: `${formatNumber(mb)} MB` });
+    }
+
+    function formatDuration(milliseconds, t) {
+      const ms = Number(milliseconds);
+      if (!Number.isFinite(ms)) return t('value.unknown');
+      if (ms < 60000) return t('duration.lessThanMinute');
+      const minutes = Math.floor(ms / 60000);
+      if (minutes < 60) return t('duration.minutes', { minutes });
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return t('duration.hours', { hours });
+      return t('duration.days', { days: Math.floor(hours / 24) });
+    }
+
+    function timeAgo(timestamp, now, t) {
+      if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || !Number.isFinite(now)) {
+        return t('value.unknown');
+      }
+      const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
+      if (seconds < 10) return t('time.justNow');
+      if (seconds < 60) return t('time.secondsAgo', { count: seconds });
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return t('time.minutesAgo', { count: minutes });
+      const hours = Math.floor(minutes / 60);
+      if (hours < 24) return t('time.hoursAgo', { count: hours });
+      return t('time.daysAgo', { count: Math.floor(hours / 24) });
+    }
+
+    function primaryPortOf(service) {
+      const ports = Array.isArray(service.ports) ? service.ports.filter(isValidPort) : [];
+      try {
+        const parsed = new URL(service.url);
+        if (parsed.port !== '') {
+          const port = Number(parsed.port);
+          if (isValidPort(port) && ports.includes(port)) return port;
+        }
+      } catch {
+        // Fall through to the first observed port.
+      }
+      return ports.length > 0 ? ports[0] : null;
+    }
+
+    function extraPortsOf(service) {
+      const ports = Array.isArray(service.ports) ? service.ports.filter(isValidPort) : [];
+      if (ports.length <= 1) return [];
+      const primary = primaryPortOf(service);
+      return [...new Set(ports)].filter((port) => port !== primary);
+    }
+
+    function logTailOf(value) {
+      return typeof value === 'string' && value.trim().length > 0 ? value : '';
+    }
+
+    function normalizeSnapshot(raw) {
+      if (!isRecord(raw)) return null;
+      return {
+        scannedAt:
+          typeof raw.scannedAt === 'number' && Number.isFinite(raw.scannedAt) ? raw.scannedAt : null,
+        services: Array.isArray(raw.services) ? raw.services.filter(isRecord) : [],
+        recent: Array.isArray(raw.recent) ? raw.recent.filter(isRecord) : [],
+        starting: Array.isArray(raw.starting) ? raw.starting.filter(isRecord) : [],
+        warnings: Array.isArray(raw.warnings) ? raw.warnings.filter(isRecord) : [],
+        ignoredCount:
+          Number.isInteger(raw.ignoredCount) && raw.ignoredCount >= 0 ? raw.ignoredCount : 0,
+      };
+    }
+
+    // Actual URL comes only from the mutation response's observed service or
+    // actualPort. The requested port is never used to fabricate an address.
+    function actualUrlFromResult(result) {
+      if (isRecord(result.service)) {
+        const url = safeHttpUrl(result.service.url);
+        if (url !== null) return url;
+      }
+      const actualPort = result.actualPort;
+      if (isValidPort(actualPort)) {
+        const services =
+          isRecord(result.snapshot) && Array.isArray(result.snapshot.services)
+            ? result.snapshot.services.filter(isRecord)
+            : [];
+        const matched = services.find(
+          (service) => Array.isArray(service.ports) && service.ports.includes(actualPort),
+        );
+        if (matched) {
+          const url = safeHttpUrl(matched.url);
+          if (url !== null) return url;
+        }
+        return `http://localhost:${actualPort}`;
+      }
+      return null;
+    }
+
+    // JSON is parsed on every HTTP status: 4xx/5xx controller results carry the
+    // fields the page needs (snapshot, canForce, stillRunning, logTail).
+    async function requestJson(path, options = {}) {
+      const { method = 'GET', body, signal } = options;
+      let response;
+      try {
+        response = await fetch(`${API_BASE}${path}`, {
+          method,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers:
+            body === undefined
+              ? { Accept: 'application/json' }
+              : { Accept: 'application/json', 'Content-Type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal,
+        });
+      } catch (error) {
+        if (error && error.name === 'AbortError') return { ok: false, code: 'aborted' };
+        return { ok: false, code: 'network-error' };
+      }
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (!isRecord(payload) || typeof payload.ok !== 'boolean') {
+        if (response.status === 401 || response.status === 403) {
+          return { ok: false, code: 'unauthorized' };
+        }
+        return { ok: false, code: 'unreadable-response' };
+      }
+      if (!response.ok && payload.ok === true) {
+        return { ok: false, code: 'unreadable-response' };
+      }
+      if (response.ok && payload.ok === true) return payload;
+      return { ...payload, ok: false };
+    }
+
+    let domIdCounter = 0;
+
+    function useDomId(prefix) {
+      const ref = React.useRef(null);
+      if (ref.current === null) {
+        domIdCounter += 1;
+        ref.current = `${prefix}-${domIdCounter}`;
+      }
+      return ref.current;
+    }
+
+    // ---------------------------------------------------------------------
+    // Scoped styles. Every selector is rooted at .port-master, and every
+    // color comes from the live DSH theme tokens (plus transparent /
+    // currentColor / color-mix over those tokens).
+    // ---------------------------------------------------------------------
+    const PAGE_CSS = `
+.port-master {
+  box-sizing: border-box;
+  min-height: 100%;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.port-master *,
+.port-master *::before,
+.port-master *::after {
+  box-sizing: border-box;
+}
+.port-master .pm-shell {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 28px clamp(16px, 4vw, 40px) 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.port-master .pm-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+.port-master .pm-heading {
+  min-width: 0;
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.port-master .pm-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.port-master .pm-scan {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+.port-master .pm-refresh {
+  flex: none;
+}
+.port-master .pm-button {
+  appearance: none;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 9px;
+  min-height: 36px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.3;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+.port-master .pm-button:hover:not(:disabled) {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+}
+.port-master .pm-button:active:not(:disabled) {
+  background: var(--dsw-alias-bg-overlay);
+}
+.port-master .pm-button:focus-visible,
+.port-master .pm-details-summary:focus-visible,
+.port-master .pm-log-summary:focus-visible,
+.port-master .pm-log:focus-visible,
+.port-master .pm-url:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.port-master .pm-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.port-master .pm-button-primary {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-bg-base);
+}
+.port-master .pm-button-primary:hover:not(:disabled) {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 86%, var(--dsw-alias-label-secondary));
+}
+.port-master .pm-button-secondary {
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+}
+.port-master .pm-button-danger {
+  border-color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-bg-base);
+}
+.port-master .pm-button-danger:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));
+}
+.port-master .pm-button-danger-ghost {
+  color: var(--dsw-alias-state-error-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, var(--dsw-alias-border-l1));
+  background: transparent;
+}
+.port-master .pm-button-danger-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  border-color: var(--dsw-alias-state-error-primary);
+}
+.port-master .pm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.port-master .pm-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.port-master .pm-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+}
+.port-master .pm-count {
+  min-width: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
+.port-master .pm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.port-master .pm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.port-master .pm-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.port-master .pm-card-starting {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, var(--dsw-alias-border-l1));
+}
+.port-master .pm-recent-card {
+  gap: 8px;
+}
+.port-master .pm-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+.port-master .pm-card-title-group {
+  min-width: 0;
+  flex: 1 1 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.port-master .pm-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.port-master .pm-card-kind {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+}
+.port-master .pm-source {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.port-master .pm-source::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-idle-primary);
+}
+.port-master .pm-source-managed::before {
+  background: var(--dsw-alias-state-success-primary);
+}
+.port-master .pm-source-starting::before {
+  background: var(--dsw-alias-state-warn-primary);
+}
+.port-master .pm-url {
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--dsw-alias-brand-primary);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  border-radius: 4px;
+}
+.port-master .pm-url:hover {
+  text-decoration-thickness: 2px;
+}
+.port-master .pm-url-unknown {
+  text-decoration: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.port-master .pm-extra-ports,
+.port-master .pm-card-sub,
+.port-master .pm-recent-url,
+.port-master .pm-ignored {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.port-master .pm-facts {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.port-master .pm-fact {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.port-master .pm-fact dt {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.port-master .pm-fact dd {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.port-master .pm-details,
+.port-master .pm-log-details {
+  min-width: 0;
+}
+.port-master .pm-details-summary,
+.port-master .pm-log-summary {
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 4px;
+  padding: 2px 0;
+  user-select: none;
+}
+.port-master .pm-details-summary:hover,
+.port-master .pm-log-summary:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.port-master .pm-detail-list {
+  margin: 8px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+}
+.port-master .pm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.port-master .pm-detail dt {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+}
+.port-master .pm-detail dd {
+  margin: 0;
+  min-width: 0;
+}
+.port-master .pm-code {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.port-master .pm-log {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.port-master .pm-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.port-master .pm-reason {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 3px solid var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.port-master .pm-starting-note {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+.port-master .pm-ignored {
+  font-size: 12px;
+}
+.port-master .pm-status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-left-width: 3px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.port-master .pm-status-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.port-master .pm-status-success {
+  border-left-color: var(--dsw-alias-state-success-primary);
+}
+.port-master .pm-status-error {
+  border-left-color: var(--dsw-alias-state-error-primary);
+}
+.port-master .pm-status-info {
+  border-left-color: var(--dsw-alias-state-idle-primary);
+}
+.port-master .pm-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.port-master .pm-state-error {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l1));
+}
+.port-master .pm-state-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.port-master .pm-state-text {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.port-master .pm-state-loading {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.port-master .pm-loading-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-idle-primary);
+  flex: none;
+}
+.port-master .pm-empty {
+  margin: 0;
+  padding: 20px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.port-master .pm-empty-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.port-master .pm-empty-hint {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.port-master .pm-empty-compact {
+  padding: 12px 14px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+.port-master .pm-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, var(--dsw-alias-bg-layer-1));
+}
+.port-master .pm-notice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.port-master .pm-notice {
+  position: relative;
+  padding-left: 14px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.port-master .pm-notice::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.55em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary);
+}
+.port-master .pm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(12px, 4vw, 32px);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 78%, transparent);
+}
+.port-master .pm-dialog {
+  width: min(100%, 460px);
+  max-height: min(90vh, 640px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+}
+.port-master .pm-dialog:focus {
+  outline: none;
+}
+.port-master .pm-dialog-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+.port-master .pm-dialog-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.port-master .pm-dialog-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+}
+.port-master .pm-dialog-error {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l1));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.port-master .pm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+@media (max-width: 560px) {
+  .port-master .pm-shell {
+    padding: 18px 12px 32px;
+    gap: 16px;
+  }
+  .port-master .pm-title {
+    font-size: 21px;
+  }
+  .port-master .pm-header {
+    align-items: stretch;
+  }
+  .port-master .pm-refresh {
+    align-self: flex-start;
+  }
+  .port-master .pm-card {
+    padding: 13px;
+  }
+  .port-master .pm-card-actions {
+    justify-content: flex-start;
+  }
+  .port-master .pm-dialog {
+    padding: 16px;
+  }
+  .port-master .pm-dialog-actions {
+    flex-direction: column;
+  }
+  .port-master .pm-dialog-actions .pm-button {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .port-master *,
+  .port-master *::before,
+  .port-master *::after {
+    transition-duration: 0.001ms !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+`;
+
+    // Original sidebar glyph: a shield guarding a small plug, drawn with the
+    // inherited navigation-row text color so selected/resting rows both work.
+    function PortMasterIcon({ size = 18 }) {
+      const edge = typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : 18;
+      return h(
+        'svg',
+        {
+          xmlns: 'http://www.w3.org/2000/svg',
+          width: edge,
+          height: edge,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+          focusable: 'false',
+          style: { display: 'block', flex: 'none' },
+        },
+        h('path', { d: 'M12 2.6 19.4 5.4 V11.2 C19.4 15.9 16.2 19.6 12 21.3 C7.8 19.6 4.6 15.9 4.6 11.2 V5.4 Z' }),
+        h('path', { d: 'M9.2 8.2 V10.4 M14.8 8.2 V10.4' }),
+        h('rect', { x: 7.7, y: 10.2, width: 8.6, height: 6.4, rx: 2.6 }),
+        h('path', { d: 'M12 16.6 V19.2' }),
+      );
+    }
+
+    function LogTail({ text, t }) {
+      const tail = logTailOf(text);
+      if (tail === '') return null;
+      return h(
+        'details',
+        { className: 'pm-log-details' },
+        h('summary', { className: 'pm-log-summary' }, t('logs.show')),
+        h('pre', { className: 'pm-log', tabIndex: 0 }, tail),
+      );
+    }
+
+    function Modal({ titleId, descriptionId, busy, onCancel, focusKey, children }) {
+      const dialogRef = React.useRef(null);
+      const previousFocusRef = React.useRef(null);
+      const busyRef = React.useRef(busy);
+      busyRef.current = busy;
+      const cancelRef = React.useRef(onCancel);
+      cancelRef.current = onCancel;
+
+      React.useEffect(() => {
+        previousFocusRef.current = document.activeElement;
+        return () => {
+          const previous = previousFocusRef.current;
+          if (previous && typeof previous.focus === 'function' && previous.isConnected !== false) {
+            try {
+              previous.focus();
+            } catch {
+              // The trigger may have been removed by a refresh; nothing to restore.
+            }
+          }
+        };
+      }, []);
+
+      React.useEffect(() => {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const preferred = dialog.querySelector('[data-autofocus="true"]:not([disabled])');
+        const target = preferred || dialog.querySelector(FOCUSABLE_SELECTOR) || dialog;
+        try {
+          target.focus();
+        } catch {
+          // Focus is best-effort; the dialog remains keyboard reachable by Tab.
+        }
+      }, [focusKey]);
+
+      React.useEffect(() => {
+        const handleKeyDown = (event) => {
+          const dialog = dialogRef.current;
+          if (!dialog) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busyRef.current) cancelRef.current();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          const focusable = Array.from(dialog.querySelectorAll(FOCUSABLE_SELECTOR));
+          if (focusable.length === 0) {
+            event.preventDefault();
+            try {
+              dialog.focus();
+            } catch {
+              // Ignore focus errors on detached dialogs.
+            }
+            return;
+          }
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          const active = document.activeElement;
+          if (event.shiftKey) {
+            if (active === first || !dialog.contains(active)) {
+              event.preventDefault();
+              last.focus();
+            }
+          } else if (active === last || !dialog.contains(active)) {
+            event.preventDefault();
+            first.focus();
+          }
+        };
+        document.addEventListener('keydown', handleKeyDown, true);
+        return () => document.removeEventListener('keydown', handleKeyDown, true);
+      }, []);
+
+      const handleOverlayMouseDown = (event) => {
+        if (event.target === event.currentTarget && !busyRef.current) {
+          event.preventDefault();
+          cancelRef.current();
+        }
+      };
+
+      return h(
+        'div',
+        { className: 'pm-overlay', onMouseDown: handleOverlayMouseDown },
+        h(
+          'div',
+          {
+            ref: dialogRef,
+            className: 'pm-dialog',
+            role: 'dialog',
+            'aria-modal': true,
+            'aria-labelledby': titleId,
+            ...(descriptionId ? { 'aria-describedby': descriptionId } : {}),
+            'aria-busy': busy ? 'true' : undefined,
+            tabIndex: -1,
+          },
+          children,
+        ),
+      );
+    }
+
+    function StopDialog({ t, dialog, now, busy, focusKey, onCancel, onConfirm, onForce }) {
+      const titleId = useDomId('pm-stop-title');
+      const descriptionId = useDomId('pm-stop-description');
+      const service = isRecord(dialog.service) ? dialog.service : {};
+      const project = displayProject(service.projectName, t);
+      const confirmStage = dialog.stage !== 'force';
+      const title = confirmStage ? t('stop.title', { project }) : t('stop.forceTitle');
+      const startedAt =
+        typeof service.startedAt === 'number' && Number.isFinite(service.startedAt)
+          ? service.startedAt
+          : NaN;
+      const body = confirmStage
+        ? t('stop.body', {
+            url: trimmedText(service.url) || t('value.unknown'),
+            memory: formatMemory(service.memoryMb, t),
+            uptime: formatDuration(Number.isFinite(startedAt) ? now - startedAt : NaN, t),
+          })
+        : t('stop.forceBody', { project });
+
+      return h(
+        Modal,
+        { titleId, descriptionId, busy, onCancel, focusKey },
+        h('h2', { id: titleId, className: 'pm-dialog-title' }, title),
+        h('p', { id: descriptionId, className: 'pm-dialog-text' }, body),
+        confirmStage ? h('p', { className: 'pm-dialog-note' }, t('stop.note')) : null,
+        dialog.errorKey
+          ? h('p', { className: 'pm-dialog-error', role: 'alert' }, t(dialog.errorKey))
+          : null,
+        h(
+          'div',
+          { className: 'pm-dialog-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-secondary',
+              onClick: onCancel,
+              disabled: busy,
+              'data-autofocus': 'true',
+            },
+            t('modal.cancel'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-danger',
+              onClick: confirmStage ? onConfirm : onForce,
+              disabled: busy,
+              'aria-busy': busy ? 'true' : undefined,
+            },
+            busy
+              ? confirmStage
+                ? t('stop.busy')
+                : t('stop.forceBusy')
+              : confirmStage
+                ? t('stop.confirm')
+                : t('stop.forceConfirm'),
+          ),
+        ),
+      );
+    }
+
+    function ConfirmDialog({
+      t,
+      kind,
+      title,
+      body,
+      confirmLabel,
+      busyLabel,
+      busy,
+      errorKey,
+      focusKey,
+      onCancel,
+      onConfirm,
+    }) {
+      const titleId = useDomId(`pm-${kind}-title`);
+      const descriptionId = useDomId(`pm-${kind}-description`);
+      return h(
+        Modal,
+        { titleId, descriptionId, busy, onCancel, focusKey },
+        h('h2', { id: titleId, className: 'pm-dialog-title' }, title),
+        h('p', { id: descriptionId, className: 'pm-dialog-text' }, body),
+        errorKey ? h('p', { className: 'pm-dialog-error', role: 'alert' }, t(errorKey)) : null,
+        h(
+          'div',
+          { className: 'pm-dialog-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-secondary',
+              onClick: onCancel,
+              disabled: busy,
+              'data-autofocus': 'true',
+            },
+            t('modal.cancel'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-danger',
+              onClick: onConfirm,
+              disabled: busy,
+              'aria-busy': busy ? 'true' : undefined,
+            },
+            busy ? busyLabel : confirmLabel,
+          ),
+        ),
+      );
+    }
+
+    function ServiceCard({ t, service, now, disabled, onStop }) {
+      const titleId = useDomId('pm-service-title');
+      const project = displayProject(service.projectName, t);
+      const url = trimmedText(service.url);
+      const href = safeHttpUrl(url);
+      const extraPorts = extraPortsOf(service);
+      const startedAt =
+        typeof service.startedAt === 'number' && Number.isFinite(service.startedAt)
+          ? service.startedAt
+          : NaN;
+      const memory = formatMemory(service.memoryMb, t);
+      const uptime = formatDuration(Number.isFinite(startedAt) ? now - startedAt : NaN, t);
+      const detail = isRecord(service.detail) ? service.detail : {};
+      const cwd = trimmedText(detail.cwd) || t('value.unknown');
+      const command = trimmedText(detail.command) || t('value.unknown');
+      const framework = t(frameworkCopyKey(service.framework));
+      const sourceKey = sourceCopyKey(service.source);
+      const source = t(sourceKey);
+      const sourceClass =
+        sourceKey === 'source.managed' ? 'pm-source pm-source-managed' : 'pm-source pm-source-external';
+
+      return h(
+        'article',
+        { className: 'pm-card', 'aria-labelledby': titleId },
+        h(
+          'div',
+          { className: 'pm-card-head' },
+          h(
+            'div',
+            { className: 'pm-card-title-group' },
+            h('h3', { id: titleId, className: 'pm-card-title' }, project),
+            h('p', { className: 'pm-card-kind' }, framework),
+          ),
+          h('span', { className: sourceClass }, source),
+        ),
+        url
+          ? href
+            ? h(
+                'a',
+                {
+                  className: 'pm-url',
+                  href,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                },
+                url,
+              )
+            : h('span', { className: 'pm-url pm-url-unknown' }, url)
+          : h('p', { className: 'pm-url pm-url-unknown' }, t('value.unknown')),
+        extraPorts.length > 0
+          ? h(
+              'p',
+              { className: 'pm-extra-ports' },
+              t('card.extraPorts', { ports: extraPorts.join(' · ') }),
+            )
+          : null,
+        h(
+          'dl',
+          { className: 'pm-facts' },
+          h(
+            'div',
+            { className: 'pm-fact' },
+            h('dt', null, t('card.memoryLabel')),
+            h('dd', null, memory),
+          ),
+          h(
+            'div',
+            { className: 'pm-fact' },
+            h('dt', null, t('card.uptimeLabel')),
+            h('dd', null, uptime),
+          ),
+        ),
+        h(
+          'details',
+          { className: 'pm-details' },
+          h('summary', { className: 'pm-details-summary' }, t('card.details')),
+          h(
+            'dl',
+            { className: 'pm-detail-list' },
+            h(
+              'div',
+              { className: 'pm-detail' },
+              h('dt', null, t('card.cwd')),
+              h('dd', null, h('code', { className: 'pm-code' }, cwd)),
+            ),
+            h(
+              'div',
+              { className: 'pm-detail' },
+              h('dt', null, t('card.command')),
+              h('dd', null, h('code', { className: 'pm-code' }, command)),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'pm-card-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-danger-ghost',
+              onClick: () => onStop(service),
+              disabled,
+              'aria-haspopup': 'dialog',
+            },
+            t('card.stop'),
+          ),
+        ),
+      );
+    }
+
+    function StartingCard({ t, entry, now, disabled, onCancelStart }) {
+      const titleId = useDomId('pm-starting-title');
+      const project = displayProject(entry.projectName, t);
+      const startedAt =
+        typeof entry.startedAt === 'number' && Number.isFinite(entry.startedAt)
+          ? entry.startedAt
+          : NaN;
+      const logTail = logTailOf(entry.logTail);
+
+      return h(
+        'article',
+        { className: 'pm-card pm-card-starting', 'aria-labelledby': titleId },
+        h(
+          'div',
+          { className: 'pm-card-head' },
+          h(
+            'div',
+            { className: 'pm-card-title-group' },
+            h('h3', { id: titleId, className: 'pm-card-title' }, project),
+            h(
+              'p',
+              { className: 'pm-card-sub' },
+              t('starting.started', { time: timeAgo(startedAt, now, t) }),
+            ),
+          ),
+          h('span', { className: 'pm-source pm-source-starting' }, t('section.starting')),
+        ),
+        h('p', { className: 'pm-starting-note' }, t('starting.pending')),
+        logTail ? h(LogTail, { text: logTail, t }) : null,
+        h(
+          'div',
+          { className: 'pm-card-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-danger-ghost',
+              onClick: () => onCancelStart(entry),
+              disabled,
+              'aria-haspopup': 'dialog',
+            },
+            t('starting.cancel'),
+          ),
+        ),
+      );
+    }
+
+    function RecentCard({ t, entry, now, busy, onRestart, onForget }) {
+      const titleId = useDomId('pm-recent-title');
+      const reasonId = useDomId('pm-recent-reason');
+      const project = displayProject(entry.projectName, t);
+      const url = trimmedText(entry.url) || t('value.unknown');
+      const recipeId = trimmedText(entry.recipeId);
+      const canRestart = entry.canRestart === true;
+      const lastUsedAt =
+        typeof entry.lastUsedAt === 'number' && Number.isFinite(entry.lastUsedAt)
+          ? entry.lastUsedAt
+          : NaN;
+      const restarting = Boolean(busy && busy.kind === 'restart' && busy.id === recipeId);
+      const forgetting = Boolean(busy && busy.kind === 'forget' && busy.id === recipeId);
+      const anyBusy = busy !== null;
+
+      return h(
+        'article',
+        {
+          className: 'pm-card pm-recent-card',
+          'aria-labelledby': titleId,
+          'aria-busy': restarting ? 'true' : undefined,
+        },
+        h(
+          'div',
+          { className: 'pm-card-head' },
+          h(
+            'div',
+            { className: 'pm-card-title-group' },
+            h('h3', { id: titleId, className: 'pm-card-title' }, project),
+            h('p', { className: 'pm-recent-url' }, url),
+          ),
+        ),
+        Number.isFinite(lastUsedAt)
+          ? h(
+              'p',
+              { className: 'pm-card-sub' },
+              t('recent.lastUsed', { time: timeAgo(lastUsedAt, now, t) }),
+            )
+          : null,
+        !canRestart
+          ? h('p', { id: reasonId, className: 'pm-reason' }, t(reasonCopyKey(entry.reason)))
+          : null,
+        h(
+          'div',
+          { className: 'pm-card-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-primary',
+              onClick: () => onRestart(entry),
+              disabled: !canRestart || anyBusy || recipeId === null,
+              'aria-describedby': !canRestart ? reasonId : undefined,
+              'aria-busy': restarting ? 'true' : undefined,
+            },
+            restarting ? t('recent.restarting') : t('recent.restart'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pm-button pm-button-secondary',
+              onClick: () => onForget(entry),
+              disabled: anyBusy || recipeId === null,
+              'aria-busy': forgetting ? 'true' : undefined,
+            },
+            forgetting ? t('recent.forgetting') : t('recent.forget'),
+          ),
+        ),
+      );
+    }
+
+    function StatusNotice({ status, t }) {
+      if (!status) return null;
+      const tone = status.tone === 'success' ? 'success' : status.tone === 'error' ? 'error' : 'info';
+      return h(
+        'div',
+        {
+          className: `pm-status pm-status-${tone}`,
+          role: tone === 'error' ? 'alert' : 'status',
+        },
+        h('p', { className: 'pm-status-text' }, t(status.key, status.params)),
+        status.logTail ? h(LogTail, { text: status.logTail, t }) : null,
+      );
+    }
+
+    function PortMasterPage({ t, localeSource }) {
+      // Re-render on locale changes; the injected bound `t` reads the active
+      // locale at call time, so every label and dialog follows the host locale.
+      React.useSyncExternalStore(
+        localeSource.subscribe,
+        localeSource.getSnapshot,
+        localeSource.getSnapshot,
+      );
+
+      const [snapshot, setSnapshot] = React.useState(null);
+      const [phase, setPhase] = React.useState('loading');
+      const [refreshing, setRefreshing] = React.useState(false);
+      const [loadError, setLoadError] = React.useState(null);
+      const [status, setStatus] = React.useState(null);
+      const [busy, setBusy] = React.useState(null);
+      const [dialog, setDialog] = React.useState(null);
+      const [now, setNow] = React.useState(() => Date.now());
+
+      const mountedRef = React.useRef(false);
+      const hasSnapshotRef = React.useRef(false);
+      const loadSeqRef = React.useRef(0);
+      const loadingRef = React.useRef(false);
+      const loadControllerRef = React.useRef(null);
+      const controllersRef = React.useRef(null);
+      if (controllersRef.current === null) controllersRef.current = new Set();
+      const busyRef = React.useRef(null);
+      const refreshRef = React.useRef(null);
+
+      const cancelSnapshotLoad = () => {
+        loadSeqRef.current += 1;
+        loadingRef.current = false;
+        if (loadControllerRef.current) {
+          const controller = loadControllerRef.current;
+          loadControllerRef.current = null;
+          controller.abort();
+        }
+        setRefreshing(false);
+      };
+
+      const storeSnapshot = (raw) => {
+        const normalized = normalizeSnapshot(raw);
+        if (!normalized) return false;
+        hasSnapshotRef.current = true;
+        setSnapshot(normalized);
+        setPhase('ready');
+        setNow(Date.now());
+        return true;
+      };
+
+      const adoptMutationSnapshot = (raw) => {
+        const normalized = normalizeSnapshot(raw);
+        if (!normalized) return false;
+        // A fresh mutation result supersedes any older in-flight poll.
+        loadSeqRef.current += 1;
+        loadingRef.current = false;
+        if (loadControllerRef.current) {
+          const controller = loadControllerRef.current;
+          loadControllerRef.current = null;
+          controller.abort();
+        }
+        setRefreshing(false);
+        hasSnapshotRef.current = true;
+        setSnapshot(normalized);
+        setPhase('ready');
+        setLoadError(null);
+        setNow(Date.now());
+        return true;
+      };
+
+      const refreshSnapshot = async () => {
+        if (!mountedRef.current || loadingRef.current) return;
+        loadingRef.current = true;
+        const seq = loadSeqRef.current + 1;
+        loadSeqRef.current = seq;
+        const controller = new AbortController();
+        loadControllerRef.current = controller;
+        controllersRef.current.add(controller);
+        setRefreshing(true);
+        if (!hasSnapshotRef.current) setPhase('loading');
+        const result = await requestJson('/snapshot', { signal: controller.signal });
+        controllersRef.current.delete(controller);
+        if (loadControllerRef.current === controller) loadControllerRef.current = null;
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        loadingRef.current = false;
+        setRefreshing(false);
+        setNow(Date.now());
+        if (result.code === 'aborted') return;
+        if (result.ok && storeSnapshot(result.snapshot)) {
+          setLoadError(null);
+          return;
+        }
+        const key = errorCopyKey(result.ok ? 'unreadable-response' : result.code);
+        setLoadError(key);
+        if (!hasSnapshotRef.current) setPhase('error');
+      };
+      refreshRef.current = refreshSnapshot;
+
+      React.useEffect(() => {
+        mountedRef.current = true;
+        void refreshRef.current();
+        const intervalId = window.setInterval(() => {
+          if (
+            document.visibilityState === 'visible' &&
+            !busyRef.current &&
+            !loadingRef.current
+          ) {
+            void refreshRef.current();
+          }
+        }, POLL_INTERVAL_MS);
+        const onVisibilityChange = () => {
+          if (
+            document.visibilityState === 'visible' &&
+            !busyRef.current &&
+            !loadingRef.current
+          ) {
+            void refreshRef.current();
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        return () => {
+          mountedRef.current = false;
+          window.clearInterval(intervalId);
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+          loadSeqRef.current += 1;
+          loadingRef.current = false;
+          if (loadControllerRef.current) {
+            const controller = loadControllerRef.current;
+            loadControllerRef.current = null;
+            controller.abort();
+          }
+          for (const controller of controllersRef.current) controller.abort();
+          controllersRef.current.clear();
+          busyRef.current = null;
+        };
+      }, []);
+
+      const beginBusy = (token) => {
+        if (busyRef.current) return false;
+        cancelSnapshotLoad();
+        busyRef.current = token;
+        setBusy(token);
+        return true;
+      };
+
+      const endBusy = (token) => {
+        if (busyRef.current !== token) return;
+        busyRef.current = null;
+        setBusy(null);
+      };
+
+      const openStopDialog = (service) => {
+        if (busyRef.current) return;
+        setStatus(null);
+        setDialog({ kind: 'stop', service, stage: 'confirm', errorKey: null });
+      };
+
+      const openCancelStartDialog = (entry) => {
+        if (busyRef.current) return;
+        setStatus(null);
+        setDialog({ kind: 'cancel-start', entry, errorKey: null });
+      };
+
+      const openForgetDialog = (entry) => {
+        if (busyRef.current) return;
+        setStatus(null);
+        setDialog({ kind: 'forget', entry, errorKey: null });
+      };
+
+      const closeDialog = () => {
+        if (busyRef.current) return;
+        setDialog(null);
+      };
+
+      const handleManualRefresh = () => {
+        if (busyRef.current || loadingRef.current) return;
+        void refreshSnapshot();
+      };
+
+      const confirmStop = async (service, force) => {
+        const targetId = trimmedText(service.targetId);
+        if (targetId === null) {
+          setDialog((previous) =>
+            previous && previous.kind === 'stop'
+              ? { ...previous, errorKey: 'error.stale' }
+              : previous,
+          );
+          return;
+        }
+        const token = { kind: force ? 'force-stop' : 'stop', id: targetId };
+        if (!beginBusy(token)) return;
+        setDialog((previous) =>
+          previous && previous.kind === 'stop'
+            ? {
+                ...previous,
+                errorKey: null,
+                ...(force ? { stage: 'force' } : {}),
+              }
+            : previous,
+        );
+        const controller = new AbortController();
+        controllersRef.current.add(controller);
+        const result = await requestJson('/stop', {
+          method: 'POST',
+          body: force ? { targetId, force: true } : { targetId },
+          signal: controller.signal,
+        });
+        controllersRef.current.delete(controller);
+        if (!mountedRef.current) return;
+        if (result.code === 'aborted') {
+          endBusy(token);
+          return;
+        }
+        const adopted =
+          result.snapshot !== undefined ? adoptMutationSnapshot(result.snapshot) : false;
+        endBusy(token);
+        const project = displayProject(service.projectName, t);
+
+        if (result.ok) {
+          setDialog((previous) =>
+            previous && previous.kind === 'stop' ? null : previous,
+          );
+          setStatus({
+            tone: 'success',
+            key: result.restartSaved === true ? 'status.stoppedSaved' : 'status.stoppedNotSaved',
+            params: { project },
+          });
+          void refreshSnapshot();
+          return;
+        }
+
+        if (result.code === 'stale') {
+          setDialog((previous) =>
+            previous && previous.kind === 'stop' ? null : previous,
+          );
+          setStatus({ tone: 'info', key: 'status.stale' });
+          void refreshSnapshot();
+          return;
+        }
+
+        if (!force && result.code === 'still-running' && result.canForce === true) {
+          setDialog((previous) =>
+            previous && previous.kind === 'stop'
+              ? { ...previous, stage: 'force', errorKey: null }
+              : previous,
+          );
+          if (!adopted) void refreshSnapshot();
+          return;
+        }
+
+        let errorKey;
+        if (result.code === 'still-running') {
+          errorKey = force ? 'error.stillRunningForce' : 'error.stillRunningNoForce';
+        } else {
+          errorKey = errorCopyKey(result.code);
+        }
+        setDialog((previous) =>
+          previous && previous.kind === 'stop'
+            ? { ...previous, errorKey }
+            : previous,
+        );
+        if (!adopted) void refreshSnapshot();
+      };
+
+      const confirmRestart = async (entry) => {
+        const recipeId = trimmedText(entry.recipeId);
+        if (recipeId === null) return;
+        const token = { kind: 'restart', id: recipeId };
+        if (!beginBusy(token)) return;
+        setStatus(null);
+        const controller = new AbortController();
+        controllersRef.current.add(controller);
+        const result = await requestJson('/restart', {
+          method: 'POST',
+          body: { recipeId },
+          signal: controller.signal,
+        });
+        controllersRef.current.delete(controller);
+        if (!mountedRef.current) return;
+        if (result.code === 'aborted') {
+          endBusy(token);
+          return;
+        }
+        const adopted =
+          result.snapshot !== undefined ? adoptMutationSnapshot(result.snapshot) : false;
+        endBusy(token);
+
+        if (result.ok) {
+          const actualUrl = actualUrlFromResult(result);
+          setStatus(
+            actualUrl
+              ? { tone: 'success', key: 'status.restarted', params: { url: actualUrl } }
+              : { tone: 'success', key: 'status.restartedNoUrl' },
+          );
+          void refreshSnapshot();
+          return;
+        }
+
+        if (result.code === 'stale') {
+          setStatus({ tone: 'info', key: 'status.stale' });
+          void refreshSnapshot();
+          return;
+        }
+
+        const logTail = logTailOf(result.logTail);
+        if (result.code === 'startup-timeout' || result.stillRunning === true) {
+          setStatus({ tone: 'info', key: 'status.restartStarting', logTail });
+          void refreshSnapshot();
+          return;
+        }
+
+        setStatus({
+          tone: 'error',
+          key: errorCopyKey(result.code),
+          logTail,
+        });
+        if (!adopted) void refreshSnapshot();
+      };
+
+      const confirmForget = async (entry) => {
+        const recipeId = trimmedText(entry.recipeId);
+        if (recipeId === null) return;
+        const token = { kind: 'forget', id: recipeId };
+        if (!beginBusy(token)) return;
+        setDialog((previous) =>
+          previous && previous.kind === 'forget'
+            ? { ...previous, errorKey: null }
+            : previous,
+        );
+        const controller = new AbortController();
+        controllersRef.current.add(controller);
+        const result = await requestJson('/forget', {
+          method: 'POST',
+          body: { recipeId },
+          signal: controller.signal,
+        });
+        controllersRef.current.delete(controller);
+        if (!mountedRef.current) return;
+        if (result.code === 'aborted') {
+          endBusy(token);
+          return;
+        }
+        const adopted =
+          result.snapshot !== undefined ? adoptMutationSnapshot(result.snapshot) : false;
+        endBusy(token);
+        const project = displayProject(entry.projectName, t);
+
+        if (result.ok) {
+          setDialog((previous) =>
+            previous && previous.kind === 'forget' ? null : previous,
+          );
+          setStatus({ tone: 'success', key: 'status.forgot', params: { project } });
+          void refreshSnapshot();
+          return;
+        }
+
+        if (result.code === 'stale' || result.code === 'recipe-not-found') {
+          setDialog((previous) =>
+            previous && previous.kind === 'forget' ? null : previous,
+          );
+          setStatus({
+            tone: 'info',
+            key: result.code === 'stale' ? 'status.stale' : 'status.forgetGone',
+          });
+          void refreshSnapshot();
+          return;
+        }
+
+        setDialog((previous) =>
+          previous && previous.kind === 'forget'
+            ? { ...previous, errorKey: errorCopyKey(result.code) }
+            : previous,
+        );
+        if (!adopted) void refreshSnapshot();
+      };
+
+      const confirmCancelStart = async (entry) => {
+        const recipeId = trimmedText(entry.recipeId);
+        if (recipeId === null) return;
+        const token = { kind: 'cancel-start', id: recipeId };
+        if (!beginBusy(token)) return;
+        setDialog((previous) =>
+          previous && previous.kind === 'cancel-start'
+            ? { ...previous, errorKey: null }
+            : previous,
+        );
+        const controller = new AbortController();
+        controllersRef.current.add(controller);
+        const result = await requestJson('/cancel-start', {
+          method: 'POST',
+          body: { recipeId },
+          signal: controller.signal,
+        });
+        controllersRef.current.delete(controller);
+        if (!mountedRef.current) return;
+        if (result.code === 'aborted') {
+          endBusy(token);
+          return;
+        }
+        const adopted =
+          result.snapshot !== undefined ? adoptMutationSnapshot(result.snapshot) : false;
+        endBusy(token);
+        const project = displayProject(entry.projectName, t);
+
+        if (result.ok) {
+          setDialog((previous) =>
+            previous && previous.kind === 'cancel-start' ? null : previous,
+          );
+          setStatus({ tone: 'success', key: 'status.cancelStartDone', params: { project } });
+          void refreshSnapshot();
+          return;
+        }
+
+        if (result.code === 'stale') {
+          setDialog((previous) =>
+            previous && previous.kind === 'cancel-start' ? null : previous,
+          );
+          setStatus({ tone: 'info', key: 'status.stale' });
+          void refreshSnapshot();
+          return;
+        }
+
+        if (result.code === 'not-running') {
+          setDialog((previous) =>
+            previous && previous.kind === 'cancel-start' ? null : previous,
+          );
+          setStatus({ tone: 'info', key: 'status.cancelStartGone' });
+          void refreshSnapshot();
+          return;
+        }
+
+        setDialog((previous) =>
+          previous && previous.kind === 'cancel-start'
+            ? { ...previous, errorKey: errorCopyKey(result.code) }
+            : previous,
+        );
+        if (!adopted) void refreshSnapshot();
+      };
+
+      const pageTitleId = useDomId('pm-page-title');
+      const startingTitleId = useDomId('pm-starting-title');
+      const recentTitleId = useDomId('pm-recent-title');
+
+      const services = snapshot ? snapshot.services : [];
+      const starting = snapshot ? snapshot.starting : [];
+      const recent = snapshot ? snapshot.recent : [];
+      const warnings = snapshot ? snapshot.warnings : [];
+      const ignoredCount = snapshot ? snapshot.ignoredCount : 0;
+      const scannedAt = snapshot ? snapshot.scannedAt : null;
+      const scanLabel =
+        scannedAt === null
+          ? t('header.notScanned')
+          : t('header.lastScanned', { time: timeAgo(scannedAt, now, t) });
+      const anyBusy = busy !== null;
+      const refreshDisabled = anyBusy || refreshing;
+
+      let modal = null;
+      if (dialog && dialog.kind === 'stop') {
+        modal = h(StopDialog, {
+          key: 'stop',
+          t,
+          dialog,
+          now,
+          busy: anyBusy,
+          focusKey: `${dialog.stage}:${dialog.errorKey || 'idle'}`,
+          onCancel: closeDialog,
+          onConfirm: () => confirmStop(dialog.service, false),
+          onForce: () => confirmStop(dialog.service, true),
+        });
+      } else if (dialog && dialog.kind === 'cancel-start') {
+        modal = h(ConfirmDialog, {
+          key: 'cancel-start',
+          t,
+          kind: 'cancel-start',
+          title: t('cancelStart.title', { project: displayProject(dialog.entry.projectName, t) }),
+          body: t('cancelStart.body'),
+          confirmLabel: t('cancelStart.confirm'),
+          busyLabel: t('cancelStart.busy'),
+          busy: anyBusy,
+          errorKey: dialog.errorKey,
+          focusKey: `cancel-start:${dialog.errorKey || 'idle'}`,
+          onCancel: closeDialog,
+          onConfirm: () => confirmCancelStart(dialog.entry),
+        });
+      } else if (dialog && dialog.kind === 'forget') {
+        modal = h(ConfirmDialog, {
+          key: 'forget',
+          t,
+          kind: 'forget',
+          title: t('forget.title', { project: displayProject(dialog.entry.projectName, t) }),
+          body: t('forget.body'),
+          confirmLabel: t('forget.confirm'),
+          busyLabel: t('forget.busy'),
+          busy: anyBusy,
+          errorKey: dialog.errorKey,
+          focusKey: `forget:${dialog.errorKey || 'idle'}`,
+          onCancel: closeDialog,
+          onConfirm: () => confirmForget(dialog.entry),
+        });
+      }
+
+      return h(
+        'div',
+        { className: 'port-master' },
+        h('style', { 'data-port-master-style': '' }, PAGE_CSS),
+        h(
+          'div',
+          { className: 'pm-shell', 'aria-hidden': dialog ? true : undefined },
+          h(
+            'header',
+            { className: 'pm-header' },
+            h(
+              'div',
+              { className: 'pm-heading' },
+              h('h1', { id: pageTitleId, className: 'pm-title' }, t('page.title')),
+              h('p', { className: 'pm-scan' }, scanLabel),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'pm-button pm-button-secondary pm-refresh',
+                onClick: handleManualRefresh,
+                disabled: refreshDisabled,
+                'aria-busy': refreshing ? 'true' : undefined,
+              },
+              refreshing ? t('header.refreshing') : t('header.refresh'),
+            ),
+          ),
+          !snapshot
+            ? phase === 'error'
+              ? h(
+                  'section',
+                  { className: 'pm-state pm-state-error', role: 'alert' },
+                  h('h2', { className: 'pm-state-title' }, t('loadError.title')),
+                  h('p', { className: 'pm-state-text' }, t(loadError || 'error.generic')),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pm-button pm-button-primary',
+                      onClick: handleManualRefresh,
+                      disabled: refreshing,
+                      'aria-busy': refreshing ? 'true' : undefined,
+                    },
+                    refreshing ? t('header.refreshing') : t('loadError.retry'),
+                  ),
+                )
+              : h(
+                  'div',
+                  { className: 'pm-state pm-state-loading', role: 'status', 'aria-busy': 'true' },
+                  h('span', { className: 'pm-loading-dot', 'aria-hidden': true }),
+                  h('p', { className: 'pm-state-text' }, t('initial.loading')),
+                )
+            : h(
+                React.Fragment,
+                null,
+                loadError
+                  ? h(
+                      'div',
+                      { className: 'pm-status pm-status-error', role: 'status' },
+                      h('p', { className: 'pm-status-text' }, t('loadError.background')),
+                      h('p', { className: 'pm-status-text' }, t(loadError)),
+                    )
+                  : null,
+                h(StatusNotice, { status, t }),
+                ignoredCount > 0
+                  ? h(
+                      'p',
+                      { className: 'pm-ignored' },
+                      t('header.ignored', { count: ignoredCount }),
+                    )
+                  : null,
+                warnings.length > 0
+                  ? h(
+                      'section',
+                      { className: 'pm-notices', 'aria-label': t('section.warnings') },
+                      h(
+                        'ul',
+                        { className: 'pm-notice-list' },
+                        warnings.map((warning, index) =>
+                          h(
+                            'li',
+                            { key: `warning-${index}`, className: 'pm-notice' },
+                            t(warningCopyKey(warning.code)),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
+                h(
+                  'section',
+                  { 'aria-labelledby': pageTitleId },
+                  services.length === 0
+                    ? h(
+                        'div',
+                        { className: 'pm-empty' },
+                        h('p', { className: 'pm-empty-title' }, t('services.empty.title')),
+                        h('p', { className: 'pm-empty-hint' }, t('services.empty.hint')),
+                      )
+                    : h(
+                        'div',
+                        { className: 'pm-grid' },
+                        services.map((service, index) =>
+                          h(ServiceCard, {
+                            key: trimmedText(service.targetId) || `service-${index}`,
+                            t,
+                            service,
+                            now,
+                            disabled: anyBusy,
+                            onStop: openStopDialog,
+                          }),
+                        ),
+                      ),
+                ),
+                starting.length > 0
+                  ? h(
+                      'section',
+                      { className: 'pm-section', 'aria-labelledby': startingTitleId },
+                      h(
+                        'div',
+                        { className: 'pm-section-head' },
+                        h(
+                          'h2',
+                          { id: startingTitleId, className: 'pm-section-title' },
+                          t('section.starting'),
+                        ),
+                        h('span', { className: 'pm-count' }, String(starting.length)),
+                      ),
+                      h(
+                        'div',
+                        { className: 'pm-list' },
+                        starting.map((entry, index) =>
+                          h(StartingCard, {
+                            key: trimmedText(entry.recipeId) || `starting-${index}`,
+                            t,
+                            entry,
+                            now,
+                            disabled: anyBusy,
+                            onCancelStart: openCancelStartDialog,
+                          }),
+                        ),
+                      ),
+                    )
+                  : null,
+                h(
+                  'section',
+                  { className: 'pm-section', 'aria-labelledby': recentTitleId },
+                  h(
+                    'div',
+                    { className: 'pm-section-head' },
+                    h(
+                      'h2',
+                      { id: recentTitleId, className: 'pm-section-title' },
+                      t('section.recent'),
+                    ),
+                    recent.length > 0
+                      ? h('span', { className: 'pm-count' }, String(recent.length))
+                      : null,
+                  ),
+                  recent.length === 0
+                    ? h('p', { className: 'pm-empty pm-empty-compact' }, t('recent.empty'))
+                    : h(
+                        'div',
+                        { className: 'pm-list' },
+                        recent.map((entry, index) =>
+                          h(RecentCard, {
+                            key: trimmedText(entry.recipeId) || `recent-${index}`,
+                            t,
+                            entry,
+                            now,
+                            busy,
+                            onRestart: confirmRestart,
+                            onForget: openForgetDialog,
+                          }),
+                        ),
+                      ),
+                ),
+              ),
+        ),
+        modal,
+      );
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => {
+          const disposeZh = ctx.locale.register('port-master', 'zh', DICT_ZH);
+          const disposeEn = ctx.locale.register('port-master', 'en', DICT_EN);
+          return () => {
+            disposeZh();
+            disposeEn();
+          };
+        }, 'port-master: dictionaries');
+
+        const t = ctx.locale.bind('port-master');
+        const localeSource = {
+          subscribe: (onChange) => ctx.locale.subscribe(onChange),
+          getSnapshot: () => ctx.locale.getSnapshot().revision,
+        };
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('sidebar.panellist', () =>
+              ctx.slots.register(
+                {
+                  name: 'sidebar.panellist',
+                  id: 'port-master',
+                  order: 40,
+                  label: () => t('nav.label'),
+                },
+                PortMasterIcon,
+              ),
+            ),
+          'port-master: sidebar entry',
+        );
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('main', () =>
+              ctx.slots.register(
+                {
+                  name: 'main',
+                  key: 'port-master',
+                  inject: () => ({ t, localeSource }),
+                },
+                PortMasterPage,
+              ),
+            ),
+          'port-master: main page',
+        );
+      },
+    };
+  },
+});

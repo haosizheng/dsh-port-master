@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Port Master",
+    "description": "Shows local development services in the DSH sidebar's Port Master page, lets you stop a service after confirmation, and starts it again using the port actually observed when Port Master saved the launch method. Two read-only model tools help check whether a port is in use before starting a server. macOS only. Only services started and held by Port Master in this DSH run are cleaned up automatically on normal unload or exit; services started another way are never stopped automatically. No model tool can stop or start a service. Starting again does not restore the original environment, and log excerpts stay in memory only."
+  }
+}

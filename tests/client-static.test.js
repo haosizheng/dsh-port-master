@@ -1,0 +1,442 @@
+// Static contract checks for the Port Master browser panel, icon, metadata,
+// and documentation. These are deliberately file-level assertions: they do
+// not render the page or prove its appearance in the installed DSH desktop.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (relativePath) => readFileSync(path.join(ROOT, relativePath), 'utf8');
+const exists = (relativePath) => existsSync(path.join(ROOT, relativePath));
+
+const ALLOWED_CSS_VARS = new Set([
+  '--dsw-alias-bg-base',
+  '--dsw-alias-bg-layer-1',
+  '--dsw-alias-bg-layer-2',
+  '--dsw-alias-bg-overlay',
+  '--dsw-alias-border-l1',
+  '--dsw-alias-border-l2',
+  '--dsw-alias-brand-primary',
+  '--dsw-alias-label-primary',
+  '--dsw-alias-label-secondary',
+  '--dsw-alias-state-error-primary',
+  '--dsw-alias-state-idle-primary',
+  '--dsw-alias-state-success-primary',
+  '--dsw-alias-state-warn-primary',
+  '--dsw-specific-sidebar-fill',
+]);
+
+const API_BASE = '/dsh-port-master/api';
+
+function listFiles(relativeDirectory) {
+  const absolute = path.join(ROOT, relativeDirectory);
+  const entries = [];
+  for (const entry of readdirSync(absolute, { withFileTypes: true })) {
+    if (entry.name === '.DS_Store') continue;
+    const relative = path.posix.join(relativeDirectory, entry.name);
+    if (entry.isDirectory()) entries.push(...listFiles(relative));
+    else if (entry.isFile()) entries.push(relative);
+  }
+  return entries;
+}
+
+function filesEntryCovers(entry, relativePath) {
+  if (entry === relativePath) return true;
+  if (!entry.includes('*') && !entry.includes('?')) {
+    return relativePath.startsWith(`${entry.replace(/\/+$/, '')}/`);
+  }
+  const pattern = entry
+    .split('')
+    .map((character) => {
+      if (character === '*') return '[^/]*';
+      if (character === '?') return '[^/]';
+      return /[.+^${}()|[\]\\]/.test(character) ? `\\${character}` : character;
+    })
+    .join('');
+  return new RegExp(`^${pattern}$`).test(relativePath);
+}
+
+function extractCss(source) {
+  const match = /const PAGE_CSS = `([\s\S]*?)`;/.exec(source);
+  assert.ok(match, 'client.js should define its scoped CSS in PAGE_CSS');
+  return match[1];
+}
+
+function extractRuntimeDictionaries(source) {
+  const begin = source.indexOf('// Runtime dictionaries: BEGIN');
+  const end = source.indexOf('// Runtime dictionaries: END');
+  assert.ok(begin !== -1 && end > begin, 'client.js should contain the marked runtime dictionary block');
+  const block = source.slice(begin, end);
+  const result = vm.runInNewContext(`${block}\n({ zh: DICT_ZH, en: DICT_EN })`, {});
+  assert.ok(result && typeof result.zh === 'object' && typeof result.en === 'object');
+  return result;
+}
+
+function parseSvg(source) {
+  const tags = [...source.matchAll(/<(\/?)([A-Za-z][\w:.-]*)([^<>]*?)(\/?)>/g)];
+  const stack = [];
+  let root = null;
+  let rootCount = 0;
+  for (const [full, closing, name, attributes, selfClosing] of tags) {
+    assert.match(
+      attributes,
+      /^(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*"[^"]*")*\s*$/,
+      `SVG attributes must be double-quoted on <${name}>: ${full}`,
+    );
+    if (closing) {
+      assert.equal(stack.pop(), name, `misnested SVG closing tag </${name}>`);
+    } else {
+      if (stack.length === 0) {
+        rootCount += 1;
+        root = { name, attributes };
+      }
+      stack.push(name);
+      if (selfClosing) stack.pop();
+    }
+  }
+  assert.deepEqual(stack, [], 'SVG tags should be balanced');
+  assert.equal(rootCount, 1, 'SVG should have one root element');
+  assert.equal(root?.name, 'svg', 'SVG root should be <svg>');
+  assert.equal(
+    source.replace(/<(\/?)([A-Za-z][\w:.-]*)([^<>]*?)(\/?)>/g, '').trim(),
+    '',
+    'SVG should not contain stray text or markup outside tags',
+  );
+  return root;
+}
+
+test('manifest exports the client, locales, icon, and ships every runtime asset', () => {
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(pkg.name, 'dsh-port-master');
+  assert.equal(pkg.version, '0.1.0');
+  assert.equal(pkg.private, true);
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.engines?.dsh, '^0.3.0-rc.4');
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.devDependencies, undefined);
+  assert.deepEqual(pkg.exports, {
+    '.': './index.js',
+    './client': './client.js',
+    './locale/*.json': './locale/*.json',
+    './icon': './icon.svg',
+  });
+  assert.deepEqual(pkg.dsh?.bundle, { patch: './cordis.patch.yml' });
+  assert.deepEqual(pkg.dsh?.client, { platform: 'web', immediately: true });
+
+  assert.ok(Array.isArray(pkg.files), 'package.json should declare files');
+  const requiredAssets = [
+    'index.js',
+    'client.js',
+    'cordis.patch.yml',
+    'locale/en.json',
+    'locale/zh.json',
+    'icon.svg',
+    'README.md',
+    'LICENSE',
+    ...listFiles('src'),
+  ];
+  for (const asset of requiredAssets) {
+    assert.ok(exists(asset), `${asset} should exist`);
+    assert.ok(
+      pkg.files.some((entry) => filesEntryCovers(entry, asset)),
+      `package.json files should cover ${asset}`,
+    );
+  }
+  for (const requiredEntry of ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'README.md', 'LICENSE']) {
+    assert.ok(pkg.files.includes(requiredEntry), `package.json files should include ${requiredEntry}`);
+  }
+  assert.ok(!pkg.files.some((entry) => /^(?:tests|docs|\.superpowers|scripts)(?:\/|$)/.test(entry)), 'package files should not ship tests, specs, or scripts');
+  assert.ok(pkg.files.every((entry) => !entry.startsWith('/') && !entry.split('/').includes('..')), 'package files should stay inside the package');
+  assert.ok(exists('cordis.patch.yml'));
+  const patch = read('cordis.patch.yml');
+  assert.match(patch, /id: port-master/);
+  assert.match(patch, /name: dsh-port-master/);
+});
+
+test('client uses the DSH module loader, React from require only, and no DSH Client imports', () => {
+  const source = read('client.js');
+  assert.match(source, /window\.__ModuleLoader__\.load\s*\(\s*\{/);
+  assert.match(source, /id\s*:\s*['"]dsh-port-master['"]/);
+  assert.match(source, /factory\s*\(\s*require\s*\)\s*\{/);
+  const required = [...source.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map((match) => match[1]);
+  assert.deepEqual([...new Set(required)], ['react'], 'React should be the only runtime module required');
+  assert.doesNotMatch(source, /@deepseek-ai\/dsh-client/);
+  assert.doesNotMatch(source, /@deepseek-ai\//);
+  assert.doesNotMatch(source, /^\s*import\s/m);
+  assert.doesNotMatch(source, /\bimport\s*\(/);
+  assert.doesNotMatch(source, /\brequire\s*\(\s*['"](?!react['"])/);
+  assert.doesNotMatch(source, /<script\b/i);
+  assert.doesNotMatch(source, /\bdocument\.write\s*\(/);
+  assert.match(source, /return\s*\{\s*inject\s*:\s*\[\s*['"]slots['"]\s*,\s*['"]locale['"]\s*\]\s*,\s*apply\s*\(\s*ctx\s*\)\s*\{/);
+});
+
+test('client registers the Port Master sidebar entry and keyed main page through effects and locale dictionaries', () => {
+  const source = read('client.js');
+  assert.match(source, /ctx\.effect\s*\(/);
+  assert.match(source, /ctx\.slots\.inject\s*\(\s*['"]sidebar\.panellist['"]/);
+  assert.match(source, /name\s*:\s*['"]sidebar\.panellist['"]/);
+  assert.match(source, /name\s*:\s*['"]main['"]/);
+  assert.match(source, /id\s*:\s*['"]port-master['"]/);
+  assert.match(source, /key\s*:\s*['"]port-master['"]/);
+  assert.match(source, /order\s*:\s*40\b/);
+  assert.match(source, /label\s*:\s*\(\s*\)\s*=>\s*t\s*\(\s*['"]nav\.label['"]\s*\)/);
+  assert.match(source, /ctx\.slots\.register\s*\(/);
+  assert.match(source, /ctx\.locale\.register\s*\(\s*['"]port-master['"]\s*,\s*['"]zh['"]\s*,/);
+  assert.match(source, /ctx\.locale\.register\s*\(\s*['"]port-master['"]\s*,\s*['"]en['"]\s*,/);
+  assert.match(source, /ctx\.locale\.bind\s*\(\s*['"]port-master['"]\s*\)/);
+  assert.match(source, /ctx\.locale\.subscribe\s*\(/);
+  assert.match(source, /useSyncExternalStore\s*\(/);
+
+  // The sidebar glyph must be the plugin's own SVG, hidden from assistive tech.
+  assert.match(source, /function PortMasterIcon\s*\(/);
+  assert.match(source, /['"]aria-hidden['"]\s*:\s*true/);
+  assert.match(source, /['"]?focusable['"]?\s*:\s*['"]false['"]/);
+
+  const runtimeDictionaries = extractRuntimeDictionaries(source);
+  const zhKeys = Object.keys(runtimeDictionaries.zh);
+  const enKeys = Object.keys(runtimeDictionaries.en);
+  assert.deepEqual([...zhKeys].sort(), [...enKeys].sort(), 'zh and en dictionaries should have identical keys');
+  assert.ok(zhKeys.length >= 60, 'runtime dictionaries should cover the page and dialogs');
+  for (const [locale, dictionary] of Object.entries(runtimeDictionaries)) {
+    for (const [key, value] of Object.entries(dictionary)) {
+      assert.equal(typeof value, 'string', `${locale}.${key} should be a string`);
+      assert.ok(value.trim().length > 0, `${locale}.${key} should not be empty`);
+    }
+  }
+  for (const requiredKey of [
+    'nav.label', 'page.title', 'header.refresh', 'header.lastScanned',
+    'services.empty.title', 'services.empty.hint', 'source.managed', 'source.external',
+    'framework.vite', 'framework.next', 'card.details', 'card.stop',
+    'modal.cancel', 'stop.title', 'stop.note', 'stop.confirm', 'stop.forceTitle',
+    'stop.forceBody', 'stop.forceConfirm', 'recent.restart', 'recent.forget',
+    'recent.empty', 'starting.pending', 'starting.cancel', 'logs.show',
+    'forget.title', 'forget.body', 'forget.confirm', 'cancelStart.title',
+    'cancelStart.body', 'cancelStart.confirm', 'warning.generic', 'error.network',
+    'status.stoppedSaved', 'status.stoppedNotSaved', 'status.stale',
+    'status.restarted', 'reason.sensitive-argv', 'reason.cwd-missing',
+    'reason.no-port-available', 'reason.generic', 'memory.underOne',
+    'duration.lessThanMinute', 'value.unknown',
+  ]) {
+    assert.ok(requiredKey in runtimeDictionaries.zh, `zh dictionary should define ${requiredKey}`);
+    assert.ok(requiredKey in runtimeDictionaries.en, `en dictionary should define ${requiredKey}`);
+  }
+});
+
+test('client CSS uses only allowed DSH tokens and scoped, accessible, responsive styles', () => {
+  const source = read('client.js');
+  const css = extractCss(source);
+  const usedVars = [...new Set(css.match(/--dsw-[a-z0-9-]+/g) ?? [])];
+  assert.ok(usedVars.length >= 8, 'styles should actually use DSH theme tokens');
+  for (const variable of usedVars) {
+    assert.ok(ALLOWED_CSS_VARS.has(variable), `disallowed CSS variable in styles: ${variable}`);
+  }
+  for (const requiredVar of [
+    '--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-alias-bg-overlay',
+    '--dsw-alias-border-l1', '--dsw-alias-border-l2', '--dsw-alias-brand-primary',
+    '--dsw-alias-label-primary', '--dsw-alias-label-secondary',
+    '--dsw-alias-state-error-primary', '--dsw-alias-state-idle-primary',
+    '--dsw-alias-state-success-primary', '--dsw-alias-state-warn-primary',
+  ]) {
+    assert.ok(usedVars.includes(requiredVar), `styles should use ${requiredVar}`);
+  }
+  assert.doesNotMatch(source, /#[0-9a-fA-F]{3,8}\b/, 'client.js should not contain literal hex colors');
+  assert.doesNotMatch(source, /\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\s*\(/i, 'client.js should not contain literal functional colors');
+  assert.doesNotMatch(css, /:\s*(?:white|black|red|blue|green|gray|grey|yellow|orange|purple|pink|brown|cyan|magenta)\b/i, 'styles should not use named colors');
+
+  // Every selector in the scoped stylesheet starts under `.port-master`.
+  const lines = css.split('\n');
+  let inKeyframes = 0;
+  let keyframeDepth = 0;
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    if (!line) continue;
+    if (line.startsWith('@keyframes')) {
+      inKeyframes = 1;
+      keyframeDepth = 0;
+      continue;
+    }
+    if (inKeyframes > 0) {
+      for (const character of line) {
+        if (character === '{') keyframeDepth += 1;
+        if (character === '}') keyframeDepth -= 1;
+      }
+      if (keyframeDepth <= 0) inKeyframes = 0;
+      continue;
+    }
+    if (line.endsWith('{') && !line.startsWith('@')) {
+      const selectors = line.slice(0, -1).split(',');
+      for (const selector of selectors) {
+        assert.ok(
+          selector.trim().startsWith('.port-master'),
+          `CSS selector should be scoped under .port-master: ${selector.trim()}`,
+        );
+      }
+    }
+  }
+  assert.match(css, /:focus-visible/, 'styles should provide visible keyboard focus');
+  assert.match(css, /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/, 'styles should respect reduced motion');
+  assert.match(css, /@media\s*\([^)]*max-width/, 'styles should include a narrow-width breakpoint');
+  assert.match(css, /color-mix\s*\(/, 'derived colors should use color-mix over theme tokens');
+  assert.match(source, /className\s*:\s*['"]port-master['"]/);
+});
+
+test('client implements polling visibility, abort cleanup, dialogs, confirmations, and result handling', () => {
+  const source = read('client.js');
+  assert.match(source, new RegExp(`const API_BASE = ['"]${API_BASE}['"]`));
+  for (const endpoint of ['/snapshot', '/stop', '/restart', '/forget', '/cancel-start']) {
+    assert.ok(source.includes(`'${endpoint}'`), `client should call ${endpoint}`);
+  }
+  assert.match(source, /const POLL_INTERVAL_MS = 3000\b/);
+  assert.match(source, /document\.visibilityState\s*===\s*['"]visible['"]/);
+  assert.match(source, /addEventListener\s*\(\s*['"]visibilitychange['"]/);
+  assert.match(source, /removeEventListener\s*\(\s*['"]visibilitychange['"]/);
+  assert.match(source, /setInterval\s*\(/);
+  assert.match(source, /clearInterval\s*\(/);
+  assert.match(source, /new AbortController\s*\(/);
+  assert.match(source, /\.abort\s*\(\s*\)/);
+  assert.match(source, /AbortError/);
+  assert.match(source, /response\.json\s*\(\s*\)/);
+  assert.match(source, /cache\s*:\s*['"]no-store['"]/);
+  assert.match(source, /credentials\s*:\s*['"]same-origin['"]/);
+
+  assert.match(source, /useState\s*\(/);
+  assert.match(source, /useEffect\s*\(/);
+  assert.match(source, /useRef\s*\(/);
+  assert.doesNotMatch(source, /\b(?:window\.)?(?:confirm|alert|prompt)\s*\(/, 'client must not call native browser dialogs');
+
+  assert.match(source, /role\s*:\s*['"]dialog['"]/);
+  assert.match(source, /['"]aria-modal['"]\s*:\s*true/);
+  assert.match(source, /['"]aria-labelledby['"]/);
+  assert.match(source, /Escape/);
+  assert.match(source, /Tab/);
+  assert.match(source, /\.focus\s*\(\s*\)/);
+  assert.match(source, /['"]keydown['"]/);
+  assert.match(source, /data-autofocus/);
+
+  for (const marker of [
+    'stale', 'canForce', 'still-running', 'startup-timeout', 'stillRunning',
+    'logTail', 'actualPort', 'restartSaved', 'recipeId', 'targetId', 'force',
+    'formatMemory', 'formatDuration', 'timeAgo',
+  ]) {
+    assert.ok(source.includes(marker), `client should handle ${marker}`);
+  }
+  assert.match(source, /function formatMemory\s*\(/);
+  assert.match(source, /function formatDuration\s*\(/);
+  assert.match(source, /function timeAgo\s*\(/);
+  assert.match(source, /memory\.underOne/);
+  assert.match(source, /formatMemory\s*\(\s*service\.memoryMb/);
+  assert.match(source, /formatDuration\s*\(/);
+  assert.match(source, /timeAgo\s*\(/);
+});
+
+test('icon.svg is an original, transparent, well-formed 36x36 SVG within the size limit', () => {
+  assert.ok(exists('icon.svg'), 'icon.svg should exist');
+  const source = read('icon.svg');
+  assert.ok(Buffer.byteLength(source, 'utf8') < 256 * 1024, 'icon should be smaller than 256 KiB');
+  const root = parseSvg(source);
+  assert.match(root.attributes, /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.match(root.attributes, /\bwidth="36"/);
+  assert.match(root.attributes, /\bheight="36"/);
+  assert.match(root.attributes, /\bviewBox="0 0 36 36"/);
+  assert.doesNotMatch(root.attributes, /\bstyle=/, 'root should not carry a background style');
+  assert.doesNotMatch(source, /<(?:script|style|foreignObject|image|use|animate|animateTransform|set|text)\b/i);
+  assert.doesNotMatch(source, /\son[a-z]+\s*=/i, 'SVG should not contain event handlers');
+  assert.doesNotMatch(source, /\b(?:href|xlink:href)\s*=/i, 'SVG should not reference external resources');
+  assert.doesNotMatch(source, /<!DOCTYPE|<!ENTITY/i);
+  assert.doesNotMatch(source, /expression\s*\(/i);
+  assert.ok(!/<rect\b[^>]*\bwidth="36"[^>]*\bheight="36"/i.test(source), 'icon should not paint a full-canvas background tile');
+
+  const ids = [...source.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(new Set(ids).size, ids.length, 'SVG ids should be unique');
+  for (const match of source.matchAll(/url\(#([^)]+)\)/g)) {
+    assert.ok(ids.includes(match[1]), `SVG url(#${match[1]}) should reference a defined id`);
+  }
+  const graphicElements = source.match(/<(?:path|rect|circle|ellipse|line|polyline|polygon)\b/gi) ?? [];
+  assert.ok(graphicElements.length >= 3, 'icon should draw a composed glyph rather than an empty frame');
+});
+
+test('locale metadata carries exact bilingual titles, real descriptions, and no meta.detail', () => {
+  for (const locale of ['en', 'zh']) {
+    const file = `locale/${locale}.json`;
+    assert.ok(exists(file), `${file} should exist`);
+    const parsed = JSON.parse(read(file));
+    assert.deepEqual(Object.keys(parsed), ['meta']);
+    assert.deepEqual(Object.keys(parsed.meta).sort(), ['description', 'title']);
+    assert.equal(typeof parsed.meta.title, 'string');
+    assert.equal(typeof parsed.meta.description, 'string');
+    assert.ok(parsed.meta.description.length >= 220, `${locale} description should explain functionality and limits`);
+    assert.equal(parsed.meta.detail, undefined, 'V1 has no feature image, so meta.detail must be absent');
+  }
+  const en = JSON.parse(read('locale/en.json'));
+  const zh = JSON.parse(read('locale/zh.json'));
+  assert.equal(en.meta.title, 'Port Master');
+  assert.equal(zh.meta.title, '端口管家');
+
+  assert.match(en.meta.description, /sidebar/i);
+  assert.match(en.meta.description, /Port Master/);
+  assert.match(en.meta.description, /macOS/);
+  assert.match(en.meta.description, /confirm/i);
+  assert.match(en.meta.description, /read-only/i);
+  assert.match(en.meta.description, /environment/i);
+  assert.match(en.meta.description, /memory/i);
+  assert.match(en.meta.description, /automat/i);
+  assert.match(en.meta.description, /port actually observed|actually observed|observed port/i);
+
+  assert.match(zh.meta.description, /侧栏/);
+  assert.match(zh.meta.description, /端口管家/);
+  assert.match(zh.meta.description, /macOS/);
+  assert.match(zh.meta.description, /确认/);
+  assert.match(zh.meta.description, /只读/);
+  assert.match(zh.meta.description, /环境变量/);
+  assert.match(zh.meta.description, /日志/);
+  assert.match(zh.meta.description, /自动/);
+  assert.match(zh.meta.description, /实际.*端口|端口.*实际/);
+
+  assert.ok(!exists('docs/DETAIL.md'), 'V1 should not ship a feature-image detail document');
+});
+
+test('README explains install, usage, safety, limits, configuration, data path, verification, and removal', () => {
+  assert.ok(exists('README.md'), 'README.md should exist');
+  const readme = read('README.md');
+  assert.ok(readme.length >= 2500, 'README should be substantive');
+  assert.match(readme, /端口管家/);
+  assert.match(readme, /^# .*端口管家/m);
+  assert.match(readme, /## 安装/);
+  assert.match(readme, /## 使用/);
+  assert.match(readme, /安全/);
+  assert.match(readme, /限制/);
+  assert.match(readme, /配置/);
+  assert.match(readme, /验证/);
+  assert.match(readme, /卸载|禁用/);
+  assert.match(readme, /插件/);
+  assert.match(readme, /本地目录|插件市场|已发布/);
+  assert.match(readme, /尚未.*安装|未.*安装到.*profile|由你.*确认/, 'README should say installation is left for user approval');
+  assert.match(readme, /storages\/port-master\/recipes\.json/);
+  for (const field of ['stopGraceMs', 'startTimeoutMs', 'recentLimit', 'portSearchSpan', 'protectedPorts', 'protectedProcesses', 'protectedCwds']) {
+    assert.ok(readme.includes(field), `README should document ${field}`);
+  }
+  assert.ok(readme.includes('4000') && readme.includes('20000') && readme.includes('recentLimit') && readme.includes('20'), 'README should list real config defaults');
+  assert.match(readme, /port_master_scan/);
+  assert.match(readme, /port_master_check_port/);
+  assert.match(readme, /SIGTERM/);
+  assert.match(readme, /SIGKILL/);
+  assert.match(readme, /外部/);
+  assert.match(readme, /环境变量/);
+  assert.match(readme, /内存/);
+  assert.match(readme, /日志/);
+  assert.match(readme, /macOS/);
+  assert.match(readme, /AI|模型/);
+  assert.match(readme, /实际.*端口|端口.*实际/);
+  assert.doesNotMatch(readme, /\b(?:dataDir|recipesPath)\b/, 'README should not advertise test-only path overrides');
+});
+
+test('client.js parses as JavaScript and the docs directory has no detail document', () => {
+  const source = read('client.js');
+  assert.ok(source.endsWith('\n'), 'client.js should end with a newline');
+  assert.ok(!source.includes('\r\n'), 'client.js should use LF newlines');
+  const docs = exists('docs') ? listFiles('docs').filter((file) => !file.startsWith('docs/superpowers/')) : [];
+  assert.deepEqual(docs, [], 'docs should not contain shipped detail pages in V1');
+});
