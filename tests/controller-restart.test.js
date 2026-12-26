@@ -2017,3 +2017,336 @@ test('restartRecipe reports a nonfatal warning when recipe storage cannot update
   assert.equal(result.service.url, 'http://localhost:4100');
   await controller.dispose();
 });
+
+// --- post-review residual fixes: fallback force guard and cancel verification --
+
+test('dispose fallback never force-signals a direct child pid recycled during the grace period', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let child = null;
+  const calls = [];
+  let graceElapsed = false;
+  const control = {
+    calls,
+    async terminatePids(pids, options = {}) {
+      const list = Array.isArray(pids) ? [...pids] : [];
+      const force = options.force === true;
+      calls.push({ pids: list, options: { ...options } });
+      if (!force && !graceElapsed) {
+        graceElapsed = true;
+        // SIGTERM reached the managed root, which exits during the grace
+        // period. Its numeric PID is recycled by an unrelated process before
+        // the grace expires and force escalation would run.
+        child.exitCode = 0;
+        child.emit('exit', 0, null);
+        world.removePids([5000]);
+        world.addProcess(
+          proc(5000, 1, {
+            startedAt: NOW - 25,
+            command: '/usr/bin/unrelated',
+            executable: '/usr/bin/unrelated',
+          }),
+          project,
+        );
+        return { exited: false, remaining: list };
+      }
+      const removable = list.filter(
+        (pid) => pid === 5001 && world.processes.has(pid),
+      );
+      world.removePids(removable);
+      const remaining = list.filter((pid) => world.processes.has(pid));
+      return { exited: remaining.length === 0, remaining };
+    },
+  };
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { stopGraceMs: 40 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn({ child: spawned }) {
+        child = spawned;
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [],
+          startedAt: NOW - 1000,
+        });
+        addService(world, {
+          pid: 5001,
+          ppid: 5000,
+          cwd: project,
+          ports: [4101],
+          command: `${NODE} worker.js`,
+          startedAt: NOW - 900,
+        });
+      },
+    },
+  });
+
+  const started = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(started.ok, true);
+  assert.equal(started.actualPort, 4101);
+  const healthyScan = world.scanner.scan.bind(world.scanner);
+  world.scanner.scan = async () => {
+    const error = new Error('lsof timed out');
+    error.code = 'SCAN_LSOF_FAILED';
+    throw error;
+  };
+
+  await controller.dispose();
+
+  assert.deepEqual(
+    calls.map((call) => ({ pids: call.pids, force: call.options.force })),
+    [{ pids: [5000], force: false }],
+    'force escalation must not use the recycled numeric PID after the child handle exits',
+  );
+  assert.equal(world.processes.has(5000), true, 'recycled PID now belongs to an unrelated process');
+  assert.equal(world.processes.get(5000).command, '/usr/bin/unrelated');
+  assert.equal(world.processes.has(5001), true, 'unverified tracked descendant was not signalled');
+  assert.equal(
+    calls.some((call) => call.pids.includes(5001)),
+    false,
+  );
+
+  // The record stays attached while its verified tracked descendant lives, so
+  // the recipe is not promoted to recent.
+  world.scanner.scan = healthyScan;
+  const during = await controller.getSnapshot();
+  assert.equal(
+    during.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'recipe stays hidden while a tracked descendant survives',
+  );
+
+  // A later healthy dispose still cleans the identity-verified descendant and
+  // never touches the unrelated reused PID.
+  await controller.dispose();
+  assert.deepEqual(calls.at(-1).pids, [5001]);
+  assert.equal(calls.some((call) => call.options.force === true), false);
+  assert.equal(world.processes.has(5001), false, 'tracked descendant is cleaned later');
+  assert.equal(world.processes.has(5000), true, 'recycled stranger survives the later cleanup');
+});
+
+test('cancelStart fallback verification detects a surviving tracked descendant after the scanner recovers', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let scanFailed = true;
+  const control = createFakeControl(world, {
+    onTerminate() {
+      scanFailed = false;
+    },
+  });
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 200, stopGraceMs: 50 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [],
+          startedAt: NOW - 1000,
+        });
+        addService(world, {
+          pid: 5001,
+          ppid: 5000,
+          cwd: project,
+          command: `${NODE} worker.js`,
+          ports: [],
+          startedAt: NOW - 900,
+        });
+      },
+    },
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.code, 'startup-timeout');
+  const healthyScan = world.scanner.scan.bind(world.scanner);
+  world.scanner.scan = async () => {
+    if (scanFailed) {
+      const error = new Error('ps failed');
+      error.code = 'SCAN_PS_FAILED';
+      throw error;
+    }
+    return healthyScan();
+  };
+
+  const cancelled = await controller.cancelStart({ recipeId: recipe.id });
+
+  assert.equal(cancelled.ok, false, 'must not report success while a tracked descendant survives');
+  assert.equal(cancelled.code, 'still-running');
+  assert.equal(cancelled.stillRunning, true);
+  assert.deepEqual(control.calls.flatMap((call) => call.pids), [5000]);
+  assert.equal(world.processes.has(5000), false, 'live root was still terminated by the fallback');
+  assert.equal(world.processes.has(5001), true, 'tracked descendant survived');
+  assert.equal(
+    cancelled.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'recipe must not be promoted while the tracked descendant survives',
+  );
+  assert.equal(
+    cancelled.snapshot.starting.some((entry) => entry.recipeId === recipe.id),
+    true,
+    'record remains tracked and visible as still starting',
+  );
+
+  // Later cleanup with a healthy scanner stops the surviving tracked tree.
+  const cleaned = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(cleaned.ok, true);
+  assert.equal(world.processes.has(5001), false);
+  assert.deepEqual(control.calls.flatMap((call) => call.pids), [5000, 5001]);
+});
+
+test('cancelStart fallback verification detects a still-held known owned port after the scanner recovers', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let scanFailed = true;
+  const control = createFakeControl(world, {
+    onTerminate() {
+      scanFailed = false;
+      // An unrelated process now holds the port the managed service owned.
+      addService(world, {
+        pid: 6000,
+        cwd: project,
+        ports: [4100],
+        command: '/usr/bin/unrelated',
+        executable: '/usr/bin/unrelated',
+        startedAt: NOW - 10,
+      });
+    },
+  });
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { stopGraceMs: 50 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [4100],
+          startedAt: NOW - 1000,
+        });
+      },
+    },
+  });
+
+  const started = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(started.ok, true);
+  assert.equal(started.actualPort, 4100);
+  const healthyScan = world.scanner.scan.bind(world.scanner);
+  world.scanner.scan = async () => {
+    if (scanFailed) {
+      const error = new Error('lsof failed');
+      error.code = 'SCAN_LSOF_FAILED';
+      throw error;
+    }
+    return healthyScan();
+  };
+
+  const cancelled = await controller.cancelStart({ recipeId: recipe.id });
+
+  assert.equal(cancelled.ok, false, 'must not claim success while a known owned port is still held');
+  assert.equal(cancelled.code, 'still-running');
+  assert.equal(cancelled.stillRunning, true);
+  assert.equal(world.processes.has(5000), false, 'the live managed root was terminated');
+  assert.equal(world.processes.has(6000), true, 'the unrelated port holder was not signalled');
+  assert.equal(
+    cancelled.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'recipe stays hidden until the known port is verified free',
+  );
+
+  // Once the known port is no longer held, a healthy cancel can finish the
+  // record's cleanup honestly.
+  world.removePids([6000]);
+  const cleaned = await controller.cancelStart({ recipeId: recipe.id });
+  assert.equal(cleaned.ok, true);
+  assert.equal(
+    cleaned.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    true,
+  );
+});
+
+test('cancelStart fallback verification detects a late listener on the requested launch port after the scanner recovers', async (t) => {
+  const { project } = await makeProject(t);
+  const recipe = makeRecipe(project, { port: 4100 });
+  const world = createWorld();
+  const store = createFakeStore([recipe]);
+  let scanFailed = true;
+  const control = createFakeControl(world, {
+    onTerminate() {
+      scanFailed = false;
+    },
+  });
+  const { controller } = setup({
+    world,
+    store,
+    control,
+    config: { startTimeoutMs: 200, stopGraceMs: 50 },
+    spawnBehavior: {
+      pid: () => 5000,
+      onSpawn() {
+        addService(world, {
+          pid: 5000,
+          cwd: project,
+          ports: [],
+          startedAt: NOW - 1000,
+        });
+      },
+    },
+  });
+
+  const timedOut = await controller.restartRecipe({ recipeId: recipe.id });
+  assert.equal(timedOut.code, 'startup-timeout');
+  // A descendant not seen by any successful scan starts listening on the
+  // requested launch port after the timeout.
+  addService(world, {
+    pid: 5002,
+    ppid: 5000,
+    cwd: project,
+    ports: [4100],
+    command: `${NODE} worker.js`,
+    startedAt: NOW - 100,
+  });
+  const healthyScan = world.scanner.scan.bind(world.scanner);
+  world.scanner.scan = async () => {
+    if (scanFailed) {
+      const error = new Error('lsof failed');
+      error.code = 'SCAN_LSOF_FAILED';
+      throw error;
+    }
+    return healthyScan();
+  };
+
+  const cancelled = await controller.cancelStart({ recipeId: recipe.id });
+
+  assert.equal(cancelled.ok, false, 'must not claim success while the requested launch port is held');
+  assert.equal(cancelled.code, 'still-running');
+  assert.equal(cancelled.stillRunning, true);
+  assert.equal(world.processes.has(5000), false, 'the live managed root was terminated');
+  assert.equal(world.processes.has(5002), true, 'untracked late listener was not signalled blind');
+  assert.equal(
+    cancelled.snapshot.recent.some((entry) => entry.recipeId === recipe.id),
+    false,
+    'recipe stays hidden until the requested port is verified free',
+  );
+  assert.equal(
+    cancelled.snapshot.starting.some((entry) => entry.recipeId === recipe.id),
+    true,
+    'record remains tracked after the unconfirmed cancel',
+  );
+});

@@ -993,6 +993,7 @@ export function createController({
 
   function trackOwnedTree(record, state) {
     if (!(record.knownTree instanceof Map)) record.knownTree = new Map();
+    if (!(record.knownPorts instanceof Set)) record.knownPorts = new Set();
     const known = record.knownTree;
     const pids = new Set();
     if (!Number.isSafeInteger(record.pid) || record.pid <= 0) return pids;
@@ -1048,6 +1049,15 @@ export function createController({
         pids.add(pid);
         changed = true;
       }
+    }
+    // Cache listener ports observed on identity-verified members so a later
+    // verification scan can still check the service's owned ports when the
+    // pre-kill scan was unavailable.
+    for (const entry of Array.isArray(state.listeners) ? state.listeners : []) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (!Number.isSafeInteger(entry.pid) || !pids.has(entry.pid)) continue;
+      if (!isValidPort(entry.port)) continue;
+      record.knownPorts.add(entry.port);
     }
     return pids;
   }
@@ -1806,6 +1816,51 @@ export function createController({
     return [...pids].sort((a, b) => a - b);
   }
 
+  // Force escalation without a fresh scan may target only PIDs whose identity
+  // is still proven by a live direct child handle. A numeric PID reported
+  // still alive after the grace period may already be a recycled stranger, so
+  // it must be dropped when the child handle has exited.
+  function fallbackForcePids(records, remaining) {
+    const wanted = new Set(remaining);
+    return fallbackManagedPids(records).filter((pid) => wanted.has(pid));
+  }
+
+  // Identity information from the last verified tracked tree, used to verify
+  // a fallback cancellation after the scanner recovers when no pre-kill scan
+  // state exists.
+  function knownManagedTree(records) {
+    const beforeByPid = new Map();
+    const pids = new Set();
+    const ports = new Set();
+    for (const record of records) {
+      if (!record || typeof record !== 'object') continue;
+      if (record.knownTree instanceof Map) {
+        for (const [pid, startedAt] of record.knownTree) {
+          if (!Number.isSafeInteger(pid) || pid <= 0) continue;
+          pids.add(pid);
+          const finite = Number.isFinite(startedAt) ? startedAt : null;
+          const existing = beforeByPid.get(pid);
+          if (!existing || (existing.startedAt === null && finite !== null)) {
+            beforeByPid.set(pid, { pid, startedAt: finite });
+          }
+        }
+      }
+      if (record.knownPorts instanceof Set) {
+        for (const port of record.knownPorts) {
+          if (isValidPort(port)) ports.add(port);
+        }
+      }
+      if (isValidPort(record.actualPort)) ports.add(record.actualPort);
+      // The port this launch explicitly requested is also owned by the launch
+      // attempt (for example a late descendant that started listening on it
+      // after the last successful scan).
+      if (record.launch && isValidPort(record.launch.requestedPort)) {
+        ports.add(record.launch.requestedPort);
+      }
+    }
+    return { beforeByPid, pids: [...pids], ports: [...ports] };
+  }
+
   async function terminateManagedRecords(records) {
     for (const record of records) record.retainUntilVerified = true;
     let beforeState = null;
@@ -1842,20 +1897,25 @@ export function createController({
     if (!controlConfirmed(first)) {
       const remaining = remainingFromControl(first, pids);
       if (remaining.length > 0) {
-        try {
-          final = await processControl.terminatePids(remaining, {
-            force: true,
-            graceMs: config.stopGraceMs,
-          });
-        } catch {
-          return {
-            ok: false,
-            code: 'stop-failed',
-            pids,
-            beforeState,
-            final: first,
-            ...extra,
-          };
+        const forcePids = fallback
+          ? fallbackForcePids(records, remaining)
+          : remaining;
+        if (forcePids.length > 0) {
+          try {
+            final = await processControl.terminatePids(forcePids, {
+              force: true,
+              graceMs: config.stopGraceMs,
+            });
+          } catch {
+            return {
+              ok: false,
+              code: 'stop-failed',
+              pids,
+              beforeState,
+              final: first,
+              ...extra,
+            };
+          }
         }
       }
     }
@@ -2094,6 +2154,7 @@ export function createController({
       drainWaiters: [],
       retainUntilVerified: false,
       knownTree: new Map(),
+      knownPorts: new Set(),
       actualPort: null,
       launch: {
         requestedPort: targetPort,
@@ -2332,15 +2393,28 @@ export function createController({
         message: 'The stop could not be verified with a fresh scan.',
       };
     }
-    const beforeByPid = termination.beforeState
-      ? termination.beforeState.byPid
-      : new Map();
-    const remainingPids = pidsStillPresent(
-      beforeByPid,
-      afterState.byPid,
-      termination.pids,
-    );
-    const oldPorts = managedListenerPorts(records, termination.beforeState);
+    let remainingPids;
+    let oldPorts;
+    if (termination.beforeState) {
+      remainingPids = pidsStillPresent(
+        termination.beforeState.byPid,
+        afterState.byPid,
+        termination.pids,
+      );
+      oldPorts = managedListenerPorts(records, termination.beforeState);
+    } else {
+      // The pre-kill scan failed, so only the live direct child handle was
+      // signalled. Verify the whole last identity-verified tracked tree and
+      // its known owned ports; otherwise a surviving descendant (or a still
+      // held owned port) would be mistaken for completed cleanup.
+      const known = knownManagedTree(records);
+      remainingPids = pidsStillPresent(
+        known.beforeByPid,
+        afterState.byPid,
+        known.pids,
+      );
+      oldPorts = known.ports;
+    }
     const portStillHeld = portsStillListening(oldPorts, afterState.listeners);
     if (remainingPids.length > 0 || portStillHeld) {
       const snapshot = await buildPublicSnapshot(afterState);
