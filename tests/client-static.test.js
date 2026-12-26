@@ -492,6 +492,18 @@ test('client.js parses as JavaScript and the docs directory has no detail docume
   const source = read('client.js');
   assert.ok(source.endsWith('\n'), 'client.js should end with a newline');
   assert.ok(!source.includes('\r\n'), 'client.js should use LF newlines');
-  const docs = exists('docs') ? listFiles('docs').filter((file) => !file.startsWith('docs/superpowers/')) : [];
-  assert.deepEqual(docs, [], 'docs should not contain shipped detail pages in V1');
+  // Task 9's verification record is not a shipped detail document (docs/ is
+  // absent from package.json files); every other non-plan doc remains banned.
+  const allowedDocs = new Set(['docs/verification.md']);
+  const docs = exists('docs')
+    ? listFiles('docs').filter(
+        (file) =>
+          !file.startsWith('docs/superpowers/') && !allowedDocs.has(file),
+      )
+    : [];
+  assert.deepEqual(
+    docs,
+    [],
+    'docs should not contain shipped detail pages in V1',
+  );
 });

@@ -7,11 +7,12 @@ end-to-end flow, the standalone smoke script and packaging/syntax checks. It
 does **not** claim a DSH profile install or any browser/UX result: those remain
 pending explicit user approval (see the last section).
 
-Verified tree: base `278a756` + `cea47e2` (dual-runtime fixture fix) + the
-commit that adds the e2e test, smoke script and this file. No production files
-under `src/`, `index.js`, `client.js`, `locale/`, `icon.svg`, `package.json` or
-`cordis.patch.yml` were changed in Task 9. No install was performed and
-`~/.dsh` / the active profile was not modified.
+Verified tree: base `278a756` + `cea47e2` (dual-runtime fixture fix) +
+`b8215e8` (e2e test, smoke script and this file) + the docs-guard test commit
+that accompanies this record. No production files under `src/`, `index.js`,
+`client.js`, `locale/`, `icon.svg`, `package.json` or `cordis.patch.yml` were
+changed in Task 9. No install was performed and `~/.dsh` / the active profile
+was not modified.
 
 ## Runtimes
 
@@ -29,12 +30,29 @@ From the repository root, on the verified tree:
 
 | Runtime | Exact command | Result |
 | --- | --- | --- |
-| Node 20 | `npm test` (runs `node --test tests/*.test.js`) | **285 tests, 285 pass, 0 fail, 0 skipped**, exit 0, duration 4333 ms; e2e subtest 4247.7 ms |
-| Electron Node 24 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **285 tests, 285 pass, 0 fail, 0 skipped**, exit 0, duration 3948 ms; e2e subtest 3816.3 ms |
+| Node 20 | `npm test` (runs `node --test tests/*.test.js`) | **285 tests, 285 pass, 0 fail, 0 skipped**, exit 0, duration 4291 ms; e2e subtest 4203.7 ms |
+| Electron Node 24 | `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/*.test.js` | **285 tests, 285 pass, 0 fail, 0 skipped**, exit 0, duration 3950 ms; e2e subtest 3825.2 ms |
 
 The count grew from 284 to 285 because `tests/e2e-macos.test.js` is picked up
 by `npm test` and by the Electron command. The 285th test is the real macOS
 flow described below.
+
+### Docs-guard compatibility found after adding `docs/verification.md`
+
+An earlier post-commit full Node 20 run produced **284 pass, 1 fail**:
+`tests/client-static.test.js` → “client.js parses as JavaScript and the docs
+directory has no detail document”, because its guard treated every
+non-`docs/superpowers/` file as a shipped detail page and saw the new
+`docs/verification.md`. This was a test expectation conflict with Task 9's
+required verification record, not a product bug (`docs/` is not in
+`package.json` `files`, confirmed by `npm pack --dry-run`).
+
+Fix (test-only, separate commit): the guard explicitly allow-lists
+`docs/verification.md` and still rejects any other non-plan document under
+`docs/`. Observed after the fix:
+`node --test tests/client-static.test.js` → 11/11 pass;
+`ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" --test tests/client-static.test.js`
+→ 11/11 pass; both full suites → 285/285 pass (the final table above).
 
 ## Dual-runtime fixture portability (test-only fix)
 
@@ -119,10 +137,10 @@ Verified flow and observed results:
    occupant as external on the original port and the new managed service on
    the actual port.
 
-Full-suite result for this test: passes under Node 20 (**4247.7 ms** in the
-full run) and Electron Node 24 (**3816.3 ms** in the full run); standalone run
-`node --test tests/e2e-macos.test.js` passed in ~3.8–4.2 s. No product defect
-was found and no production change was needed.
+Full-suite result for this test: passes under Node 20 (**4203.7 ms** in the
+final full run) and Electron Node 24 (**3825.2 ms** in the final full run);
+standalone run `node --test tests/e2e-macos.test.js` passed in ~3.8–4.2 s. No
+product defect was found and no production change was needed.
 
 ### Harness bug found while writing the test
 
