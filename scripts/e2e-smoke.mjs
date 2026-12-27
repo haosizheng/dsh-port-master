@@ -222,11 +222,11 @@ export async function runE2eFlow({ log = () => {} } = {}) {
   let managedStopPortFree = false;
   let managedStopPidGone = false;
 
-  function spawnOwned(role, port) {
+  function spawnOwned(role, port, args = ['server.js']) {
     const env = { ...process.env };
     if (port === undefined || port === null) delete env.PORT;
     else env.PORT = String(port);
-    const child = spawn(node, ['server.js'], {
+    const child = spawn(node, args, {
       cwd: project,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -542,6 +542,65 @@ export async function runE2eFlow({ log = () => {} } = {}) {
         + `url=${portChangeRestart.service.url}`,
     );
 
+    // 5. A service with an ambiguous external command cannot be saved as a
+    // restart recipe, but a verified stop must still keep it in Recently
+    // closed as a display-only entry with Restart disabled and a reason.
+    const closedPort = await pickFreePort();
+    checkedPorts.add(closedPort);
+    await writeFile(
+      path.join(project, 'configured-port.txt'),
+      `${closedPort}\n`,
+      'utf8',
+    );
+    const ambiguousFixture = spawnOwned('ambiguous-command', null, [
+      'server.js',
+      '--open',
+    ]);
+    await waitForHttp(closedPort, ambiguousFixture);
+    const beforeClosedStop = await controller.getSnapshot();
+    const ambiguousCandidate = beforeClosedStop.services.find(
+      (service) =>
+        service.ports.includes(closedPort)
+        && service.detail
+        && service.detail.cwd === project,
+    );
+    assert.ok(ambiguousCandidate, 'ambiguous fixture must be visible before stopping');
+    const closedStop = await controller.stopService({
+      targetId: ambiguousCandidate.targetId,
+    });
+    assert.equal(closedStop.ok, true);
+    assert.equal(closedStop.restartSaved, false);
+    assert.equal(closedStop.closedSaved, true);
+    assert.equal(closedStop.restartUnavailableReason, 'ambiguous-command');
+    assert.equal(typeof closedStop.closedId, 'string');
+    const closedRecent = closedStop.snapshot.recent.find(
+      (entry) => entry.recipeId === closedStop.closedId,
+    );
+    assert.ok(closedRecent, 'un-restartable stop must stay in Recently closed');
+    assert.equal(closedRecent.canRestart, false);
+    assert.equal(closedRecent.hasRecipe, false);
+    assert.equal(closedRecent.reason, 'ambiguous-command');
+    assert.equal(closedRecent.port, closedPort);
+    const storedClosedFile = JSON.parse(await readFile(storePath, 'utf8'));
+    const storedClosed = storedClosedFile.closed.find(
+      (entry) => entry.id === closedStop.closedId,
+    );
+    assert.ok(storedClosed, 'display-only closed history must be persisted');
+    assert.deepEqual(Object.keys(storedClosed).sort(), [
+      'id',
+      'lastUsedAt',
+      'port',
+      'projectName',
+      'reason',
+      'url',
+    ]);
+    assert.equal(JSON.stringify(storedClosed).includes('--open'), false);
+    log(
+      `closed history: restartSaved=${closedStop.restartSaved} `
+        + `closedSaved=${closedStop.closedSaved} reason=${closedRecent.reason} `
+        + `canRestart=${closedRecent.canRestart} port=${closedRecent.port}`,
+    );
+
     result = {
       node,
       project,
@@ -629,6 +688,13 @@ export async function runE2eFlow({ log = () => {} } = {}) {
           managedUrl: changedManaged.url,
           occupantUrl: occupantService.url,
         },
+      },
+      closedHistory: {
+        port: closedPort,
+        closedSaved: closedStop.closedSaved,
+        restartSaved: closedStop.restartSaved,
+        recent: closedRecent,
+        stored: storedClosed,
       },
     };
   } catch (error) {
@@ -741,6 +807,12 @@ async function main() {
         + `occupantHttp=${result.portChange.occupant.httpAfterRestart} `
         + `source=${result.portChange.restart.service.source} `
         + `url=${result.portChange.restart.service.url}`,
+    );
+    console.log(
+      `  closed history: closedSaved=${result.closedHistory.closedSaved} `
+        + `reason=${result.closedHistory.recent.reason} `
+        + `canRestart=${result.closedHistory.recent.canRestart} `
+        + `port=${result.closedHistory.port}`,
     );
     console.log(
       `  cleanup: disposed=${result.cleanup.controllerDisposed} `

@@ -10,14 +10,14 @@ export const SCAN_TOOL_NAME = 'port_master_scan';
 export const CHECK_PORT_TOOL_NAME = 'port_master_check_port';
 
 const SCAN_DESCRIPTION =
-  'Read-only. List local development services Port Master can see on this Mac, with project, URL, ports, approximate memory, start time, framework, source, and recent recipes that may be restartable. Never stops, starts, or signals a service.';
+  'Read-only. List local development services Port Master can see on this Mac, with project, URL, ports, approximate memory, start time, framework, source, and recently closed entries, restartable or not. Never stops, starts, or signals a service.';
 
 const CHECK_DESCRIPTION =
   'Read-only. Check whether a local TCP port is free or in use, identify the occupying project when Port Master can classify it, and suggest a next step. Never stops or starts a service.';
 
 const PROMPT_TEXT = [
   'Before starting a local web or dev server, call port_master_check_port with the intended port. If the port is in use, tell the user which project and port are in conflict and let the user decide in 端口管家 (Port Master) whether to stop or restart that service or choose another port. Never silently switch to a different port.',
-  '启动本地网页或开发服务前，先用 port_master_check_port 查询目标端口；如果端口已被占用，告诉用户占用的项目和端口，由用户在「端口管家」中决定结束、重新开启或改用其他端口，不要无提示地继续换端口。',
+  '启动本地网页或开发服务前，先用 port_master_check_port 查询目标端口；如果端口已被占用，告诉用户占用的项目和端口，由用户在「端口管家」中决定结束、重新启动或改用其他端口，不要无提示地继续换端口。',
 ].join('\n');
 
 export const PROMPT_SECTION = {

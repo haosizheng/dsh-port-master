@@ -67,7 +67,7 @@ function extractCss(source) {
 
 function cssRuleBody(css, selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+  const match = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css);
   return match ? match[1] : null;
 }
 
@@ -117,10 +117,10 @@ function parseSvg(source) {
 test('manifest exports the client, locales, icon, and ships every runtime asset', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.name, 'dsh-port-master');
-  assert.equal(pkg.version, '0.1.0');
-  assert.equal(pkg.private, true);
+  assert.equal(pkg.version, '0.1.1');
+  assert.equal(pkg.private, undefined, 'published package must not be marked private');
   assert.equal(pkg.type, 'module');
-  assert.equal(pkg.engines?.dsh, '^0.3.0-rc.4');
+  assert.equal(pkg.engines?.dsh, '^0.3.0-rc.4 || ^0.4.0-rc.1');
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.devDependencies, undefined);
   assert.deepEqual(pkg.exports, {
@@ -224,7 +224,7 @@ test('client registers the Port Master sidebar entry and keyed main page through
     'recent.forgetLabel', 'status.restartedPortChanged',
     'forget.title', 'forget.body', 'forget.confirm', 'cancelStart.title',
     'cancelStart.body', 'cancelStart.confirm', 'warning.generic', 'error.network',
-    'status.stoppedSaved', 'status.stoppedNotSaved', 'status.stale',
+    'status.stoppedSaved', 'status.stoppedNotSaved', 'status.stoppedClosed', 'status.stale',
     'status.restarted', 'reason.sensitive-argv', 'reason.cwd-missing',
     'reason.no-port-available', 'reason.generic', 'memory.underOne',
     'duration.lessThanMinute', 'value.unknown',
@@ -456,7 +456,7 @@ test('locale metadata carries exact bilingual titles, short plain descriptions, 
   assert.match(en.meta.description, /address/i);
   assert.match(en.meta.description, /memory/i);
   assert.match(en.meta.description, /confirm/i);
-  assert.match(en.meta.description, /reopen/i);
+  assert.match(en.meta.description, /restart[^.;]*with one click/i);
   assert.match(en.meta.description, /actually finds/i);
   assert.match(en.meta.description, /macOS/);
   assert.match(en.meta.description, /never stops other services automatically/i);
@@ -469,7 +469,7 @@ test('locale metadata carries exact bilingual titles, short plain descriptions, 
   assert.match(zh.meta.description, /地址/);
   assert.match(zh.meta.description, /内存/);
   assert.match(zh.meta.description, /确认/);
-  assert.match(zh.meta.description, /重新开启/);
+  assert.match(zh.meta.description, /重新启动/);
   assert.match(zh.meta.description, /实际找到的地址/);
   assert.match(zh.meta.description, /macOS/);
   assert.match(zh.meta.description, /不会自动结束其他服务/);
@@ -706,14 +706,16 @@ test('save-safety copy is explicit and forgetting names the saved start method',
   const { zh, en } = dictionaries;
 
   // The stop dialog says what Port Master will try to do, without implying a
-  // pre-check, and never promises restartability. Both confirmation stages
-  // render the note.
-  assert.match(zh['stop.note'], /会尝试记住这次启动方式/);
-  assert.match(zh['stop.note'], /若无法保存/);
-  assert.match(zh['stop.note'], /结束后将不能在这里重新开启/);
+  // pre-check, and never promises restartability. It explains the new plain
+  // behavior: an un-restartable service stays in Recently closed, disabled.
+  assert.match(zh['stop.note'], /会试着记下它是怎么启动的/);
+  assert.match(zh['stop.note'], /有些启动方式记不下来/);
+  assert.match(zh['stop.note'], /仍会留在「最近关闭」里/);
+  assert.match(zh['stop.note'], /不能重新启动/);
   assert.match(en['stop.note'], /will try to remember how to start this/i);
-  assert.match(en['stop.note'], /if it can’t be saved/i);
-  assert.match(en['stop.note'], /won’t be able to restart it here after stopping/i);
+  assert.match(en['stop.note'], /some start methods cannot be saved/i);
+  assert.match(en['stop.note'], /still appear in recently closed/i);
+  assert.match(en['stop.note'], /restart will be unavailable/i);
   assert.doesNotMatch(en['stop.note'], /if port master saved how to start it/i);
   assert.match(zh['stop.forceBody'], /等待几秒后/);
   assert.doesNotMatch(zh['stop.forceBody'], /宽限/);
@@ -730,13 +732,17 @@ test('save-safety copy is explicit and forgetting names the saved start method',
   assert.match(zh['forget.title'], /忘记「\{project\}」的启动方式？/);
   assert.match(en['forget.title'], /Forget the start method for “\{project\}”\?/);
   assert.match(zh['forget.body'], /将删除保存的启动方式/);
-  assert.match(zh['forget.body'], /无法在「最近结束」中重新开启这个服务/);
+  assert.match(zh['forget.body'], /从「最近关闭」里移除这个服务/);
+  assert.match(zh['forget.body'], /不能在这里重新启动它/);
   assert.match(en['forget.body'], /deletes the saved start method/i);
-  assert.match(en['forget.body'], /won’t be able to start this service from Recently stopped afterward/i);
+  assert.match(en['forget.body'], /removes this service from Recently closed/i);
+  assert.match(en['forget.body'], /won’t be able to restart it here afterward/i);
   assert.match(zh['status.forgot'], /已删除「\{project\}」的启动方式/);
-  assert.match(zh['status.forgot'], /之后不能在这里重新开启这项服务/);
-  assert.match(en['status.forgot'], /Deleted the saved start method for “\{project\}”\./);
-  assert.match(en['status.forgot'], /You can’t reopen this service here afterward\./);
+  assert.match(zh['status.forgot'], /并从「最近关闭」里移除/);
+  assert.match(zh['status.forgot'], /不能在这里重新启动这项服务/);
+  assert.match(en['status.forgot'], /Deleted the saved start method for “\{project\}”/);
+  assert.match(en['status.forgot'], /removed it from Recently closed/);
+  assert.match(en['status.forgot'], /can’t restart this service here afterward/);
   assert.match(zh['recent.forgetting'], /启动方式/);
   assert.match(en['recent.forgetting'], /start method/i);
 });
@@ -755,10 +761,16 @@ test('per-card action labels include their project and disclosure targets have r
   assert.match(en['card.stopLabel'], /Stop service for “\{project\}”/);
   assert.match(zh['starting.cancelLabel'], /停止等待「\{project\}」/);
   assert.match(en['starting.cancelLabel'], /Stop waiting for “\{project\}”/);
-  assert.match(zh['recent.restartLabel'], /重新开启「\{project\}」/);
-  assert.match(en['recent.restartLabel'], /Start again for “\{project\}”/);
+  assert.match(zh['recent.restartLabel'], /重新启动「\{project\}」/);
+  assert.match(en['recent.restartLabel'], /Restart “\{project\}”/);
   assert.match(zh['recent.forgetLabel'], /忘记「\{project\}」的启动方式/);
   assert.match(en['recent.forgetLabel'], /Forget the start method for “\{project\}”/);
+  assert.equal(zh['section.recent'], '最近关闭');
+  assert.equal(en['section.recent'], 'Recently closed');
+  assert.equal(zh['recent.restart'], '重新启动');
+  assert.equal(en['recent.restart'], 'Restart');
+  assert.equal(zh['recent.restarting'], '正在重新启动…');
+  assert.equal(en['recent.restarting'], 'Restarting…');
 
   for (const [name, key] of [
     ['card.stopLabel', 'card.stop'],
@@ -778,4 +790,82 @@ test('per-card action labels include their project and disclosure targets have r
   const minHeight = /min-height:\s*(\d+)px/.exec(summaryRule[1]);
   assert.ok(minHeight && Number(minHeight[1]) >= 36, 'disclosure summaries should meet the 36px hit target');
   assert.match(summaryRule[1], /padding:\s*8px 2px/);
+});
+
+test('recently closed cards explain a disabled Restart in a floating tooltip and restart results link to the observed address', () => {
+  const source = read('client.js');
+  const css = extractCss(source);
+  const card = source.slice(source.indexOf('function RecentCard'), source.indexOf('function StatusNotice'));
+  assert.ok(card.length > 500, 'RecentCard should be present');
+
+  // Unavailable Restart remains a real focusable button through
+  // aria-disabled, while the wrapper only positions the hover/focus tooltip.
+  assert.match(card, /const canRestart = entry\.canRestart === true;/);
+  assert.match(card, /const reasonText = t\(reasonCopyKey\(entry\.reason\)\);/);
+  assert.match(card, /const hasRecipe = entry\.hasRecipe !== false;/);
+  assert.match(card, /const restartState = restartButtonState\(canRestart, anyBusy, recipeId\);/);
+  assert.match(card, /if \(restartState\.activatable\) onRestart\(entry\);/);
+  assert.match(card, /disabled: restartState\.disabled,/);
+  assert.match(card, /'aria-disabled': restartState\.ariaDisabled \? 'true' : undefined,/);
+  assert.match(card, /'aria-describedby': !canRestart \? reasonId : undefined,/);
+  assert.match(card, /className: 'pm-restart-wrap'/);
+  assert.doesNotMatch(card, /tabIndex:\s*0/, 'the tooltip wrapper must not add an anonymous focus stop');
+  assert.match(card, /role: 'tooltip'/);
+  assert.match(card, /className: 'pm-tooltip'/);
+  assert.match(card, /id: reasonId, role: 'tooltip', className: 'pm-tooltip' \},\s*reasonText,/);
+  assert.doesNotMatch(card, /className: 'pm-reason'/, 'the reason should live in the floating tooltip, not a separate inline paragraph');
+  assert.match(card, /hasRecipe\s*\?\s*h\(/, 'a closed entry with no saved start method should not offer Forget start method');
+
+  const wrapRule = cssRuleBody(css, '.port-master .pm-restart-wrap');
+  assert.ok(wrapRule);
+  assert.match(wrapRule, /position:\s*relative;/);
+  assert.match(wrapRule, /display:\s*inline-flex;/);
+  const tooltipRule = cssRuleBody(css, '.port-master .pm-tooltip');
+  assert.ok(tooltipRule, 'tooltip styling should exist');
+  assert.match(tooltipRule, /position:\s*absolute;/);
+  assert.match(tooltipRule, /opacity:\s*0;/);
+  assert.match(tooltipRule, /visibility:\s*hidden;/);
+  assert.match(tooltipRule, /pointer-events:\s*none;/);
+  assert.match(tooltipRule, /max-width:/);
+  for (const selector of [
+    '.port-master .pm-restart-wrap:hover .pm-tooltip',
+    '.port-master .pm-restart-wrap:focus-within .pm-tooltip',
+  ]) {
+    const rule = cssRuleBody(css, selector);
+    assert.ok(rule, `${selector} should reveal the tooltip`);
+    assert.match(rule, /opacity:\s*1;/);
+    assert.match(rule, /visibility:\s*visible;/);
+  }
+  assert.ok(!css.includes('.pm-restart-wrap:focus-visible'), 'focus styling belongs on the real button, not the wrapper');
+  assert.match(
+    css,
+    /\.port-master \.pm-button\[aria-disabled="true"\]\s*\{[^}]*cursor:\s*not-allowed;/,
+    'aria-disabled buttons should keep the visual disabled affordance',
+  );
+  assert.ok(
+    !/\.pm-button[^\n{]*:hover:not\(:disabled\)\s*\{/.test(css),
+    'no hover rule should style aria-disabled buttons as active',
+  );
+  assert.match(css, /\.pm-button-primary:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
+  const narrowStart = css.indexOf('@media (max-width: 560px)');
+  assert.ok(narrowStart !== -1, 'narrow layout media query should exist');
+  const narrowCss = css.slice(narrowStart, css.indexOf('@media (prefers-reduced-motion', narrowStart));
+  const narrowTooltip = cssRuleBody(narrowCss, '.port-master .pm-tooltip');
+  assert.ok(narrowTooltip, 'narrow layout should override tooltip anchoring');
+  assert.match(narrowTooltip, /right:\s*auto;/);
+  assert.match(narrowTooltip, /left:\s*0;/);
+
+  // Successful restart status shows the observed URL as a real link, just
+  // like the new running-service card already does.
+  const notice = source.slice(source.indexOf('function StatusNotice'), source.indexOf('function PortMasterPage'));
+  assert.match(notice, /statusLinkUrl\(status\)/);
+  assert.match(notice, /className: 'pm-status-link'/);
+  assert.match(notice, /href: linkUrl/);
+  assert.match(notice, /target: '_blank'/);
+  assert.match(notice, /rel: 'noopener noreferrer'/);
+  const linkRule = cssRuleBody(css, '.port-master .pm-status-link');
+  assert.ok(linkRule, 'status links should be styled');
+  assert.match(linkRule, /color:\s*var\(--dsw-alias-brand-primary\);/);
+  assert.match(linkRule, /text-decoration:\s*underline;/);
+  assert.match(css, /\.port-master \.pm-status-link:focus-visible/);
 });

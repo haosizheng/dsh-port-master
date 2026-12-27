@@ -12,6 +12,7 @@
 // through the injected PID-only process control.
 
 import { spawn as nodeSpawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { access as fsAccess, stat as fsStat } from 'node:fs/promises';
 import path from 'node:path';
@@ -137,6 +138,9 @@ const RESTART_REASONS = new Set([
   'sensitive-argv',
   'ambiguous-command',
   'cwd-missing',
+  'recipe-store-save-failed',
+  'recipe-store-not-retained',
+  'recipe-store-unavailable',
 ]);
 
 // Mirrors the pure project-path rules in classify.js only to avoid reading
@@ -860,7 +864,7 @@ export function createController({
       };
       warnings.push(warning);
       noteStoreWarning(warning);
-      return { recipes: [], warnings };
+      return { recipes: [], closed: [], warnings };
     }
 
     try {
@@ -873,12 +877,15 @@ export function createController({
       );
       warnings.push(warning);
       noteStoreWarning(warning);
-      return { recipes: [], warnings };
+      return { recipes: [], closed: [], warnings };
     }
 
     let listed;
+    let listedClosed;
     try {
       listed = store.list();
+      listedClosed =
+        typeof store.listClosed === 'function' ? store.listClosed() : [];
     } catch (error) {
       const warning = safeStoreError(
         error,
@@ -887,10 +894,14 @@ export function createController({
       );
       warnings.push(warning);
       noteStoreWarning(warning);
-      return { recipes: [], warnings };
+      return { recipes: [], closed: [], warnings };
     }
     lastStoreWarningKey = null;
-    return { recipes: Array.isArray(listed) ? listed : [], warnings };
+    return {
+      recipes: Array.isArray(listed) ? listed : [],
+      closed: Array.isArray(listedClosed) ? listedClosed : [],
+      warnings,
+    };
   }
 
   function detachManaged(record) {
@@ -1355,6 +1366,41 @@ export function createController({
     };
   }
 
+  function closedProjectLabel(value) {
+    return typeof value === 'string' && value.trim().length > 0
+      ? value.trim()
+      : UNNAMED_PROJECT;
+  }
+
+  function closedActiveKey(projectName, port) {
+    return `${closedProjectLabel(projectName)}\u0000${port}`;
+  }
+
+  // One stable history row per project name and port, so stopping the same
+  // un-restartable service again refreshes its entry instead of duplicating it.
+  function closedHistoryId(projectName, port) {
+    const digest = createHash('sha256')
+      .update(JSON.stringify([closedProjectLabel(projectName), port]))
+      .digest('hex')
+      .slice(0, 24);
+    return `closed-${digest}`;
+  }
+
+  // A history entry for a confirmed stop without a usable start method. It is
+  // display-only: restart is always disabled and the reason is the tooltip.
+  function toClosedRecent(record) {
+    return {
+      recipeId: record.id,
+      projectName: closedProjectLabel(record.projectName),
+      url: record.url,
+      port: record.port,
+      lastUsedAt: record.lastUsedAt,
+      canRestart: false,
+      reason: normalizeRestartReason(record.reason),
+      hasRecipe: false,
+    };
+  }
+
   // Assemble the public snapshot from an already-fresh classification. Store
   // failures become warnings; they never hide the scan.
   async function buildPublicSnapshot(state) {
@@ -1362,24 +1408,105 @@ export function createController({
     for (const record of promoted) {
       await updateRecipeAfterLaunch(record, record.actualPort, currentTime());
     }
-    const { recipes, warnings } = await readRecipes();
+    const { recipes, closed = [], warnings } = await readRecipes();
     const active = activeRecipeIds(state);
-    const sorted = recipes
-      .filter(
-        (recipe) =>
-          recipe &&
-          typeof recipe === 'object' &&
-          typeof recipe.id === 'string' &&
-          recipe.id.length > 0 &&
-          isValidPort(recipe.port) &&
-          typeof recipe.lastUsedAt === 'number' &&
-          Number.isFinite(recipe.lastUsedAt),
-      )
-      .slice()
-      .sort(compareRecentRecipes);
+    const activeClosed = new Set();
+    for (const service of state.services) {
+      const primary = isValidPort(service.primaryPort)
+        ? service.primaryPort
+        : Array.isArray(service.ports)
+          ? service.ports.find(isValidPort)
+          : undefined;
+      if (isValidPort(primary)) {
+        activeClosed.add(closedActiveKey(service.projectName, primary));
+      }
+    }
+    // A restartable saved method wins over closed-only history for the same
+    // service, so an older display-only row can never shadow Restart.
+    for (const recipe of recipes) {
+      if (
+        recipe &&
+        typeof recipe === 'object' &&
+        typeof recipe.id === 'string' &&
+        recipe.id.length > 0 &&
+        isValidPort(recipe.port)
+      ) {
+        activeClosed.add(
+          closedActiveKey(projectNameForRecipe(recipe), recipe.port),
+        );
+      }
+    }
+    const candidates = [];
+    for (const recipe of recipes) {
+      if (
+        !recipe ||
+        typeof recipe !== 'object' ||
+        typeof recipe.id !== 'string' ||
+        recipe.id.length === 0 ||
+        !isValidPort(recipe.port) ||
+        typeof recipe.lastUsedAt !== 'number' ||
+        !Number.isFinite(recipe.lastUsedAt)
+      ) {
+        continue;
+      }
+      candidates.push({
+        kind: 'recipe',
+        recipe,
+        time: recipe.lastUsedAt,
+        created:
+          typeof recipe.createdAt === 'number' && Number.isFinite(recipe.createdAt)
+            ? recipe.createdAt
+            : recipe.lastUsedAt,
+        id: recipe.id,
+      });
+    }
+    for (const record of closed) {
+      if (
+        !record ||
+        typeof record !== 'object' ||
+        typeof record.id !== 'string' ||
+        record.id.length === 0 ||
+        typeof record.projectName !== 'string' ||
+        record.projectName.trim().length === 0 ||
+        typeof record.url !== 'string' ||
+        record.url.length === 0 ||
+        !isValidPort(record.port) ||
+        !RESTART_REASONS.has(record.reason) ||
+        typeof record.lastUsedAt !== 'number' ||
+        !Number.isFinite(record.lastUsedAt)
+      ) {
+        continue;
+      }
+      candidates.push({
+        kind: 'closed',
+        record,
+        time: record.lastUsedAt,
+        created: record.lastUsedAt,
+        id: record.id,
+      });
+    }
+    candidates.sort((a, b) => {
+      if (b.time !== a.time) return b.time - a.time;
+      if (b.created !== a.created) return b.created - a.created;
+      if (a.id < b.id) return -1;
+      if (a.id > b.id) return 1;
+      return 0;
+    });
     const recent = [];
-    for (const recipe of sorted) {
+    for (const candidate of candidates) {
       if (recent.length >= config.recentLimit) break;
+      if (candidate.kind === 'closed') {
+        if (
+          activeClosed.has(
+            closedActiveKey(candidate.record.projectName, candidate.record.port),
+          )
+        ) {
+          continue;
+        }
+        recent.push(toClosedRecent(candidate.record));
+        continue;
+      }
+      const recipe = candidate.recipe;
       if (active.has(recipe.id)) continue;
       let restartability;
       try {
@@ -1663,13 +1790,86 @@ export function createController({
     // Verified stop. Persist the recipe now; a store failure never turns a
     // confirmed stop into a failed stop, but it is reported honestly.
     let restartSaved = false;
+    let closedSaved = false;
+    let closedId;
     let recipeId;
     let restartUnavailableReason;
     let saveError;
     let message;
+    let closedError;
 
+    async function recordClosedHistory(reason) {
+      if (
+        !store ||
+        typeof store.recordClosed !== 'function' ||
+        typeof store.listClosed !== 'function'
+      ) {
+        return {
+          saved: false,
+          message:
+            'The service was stopped, but its recent history entry could not be saved.',
+          error: {
+            code: 'recipe-store-unavailable',
+            message: 'Recipe storage is not available.',
+          },
+        };
+      }
+      const primaryPort = isValidPort(service.primaryPort)
+        ? service.primaryPort
+        : Array.isArray(service.ports)
+          ? service.ports.find(isValidPort)
+          : undefined;
+      try {
+        const recorded = await store.recordClosed({
+          id: closedHistoryId(service.projectName, primaryPort),
+          projectName: closedProjectLabel(service.projectName),
+          url:
+            typeof service.url === 'string' && service.url.length > 0
+              ? service.url
+              : `http://localhost:${primaryPort}`,
+          port: primaryPort,
+          reason,
+          lastUsedAt: currentTime(),
+        });
+        let retained = false;
+        try {
+          const listed = store.listClosed();
+          retained =
+            Array.isArray(listed) &&
+            listed.some(
+              (entry) => entry && recorded && entry.id === recorded.id,
+            );
+        } catch {
+          retained = false;
+        }
+        if (retained) return { saved: true, id: recorded.id };
+        return {
+          saved: false,
+          message:
+            'The service was stopped, but its recent history entry was not kept.',
+          error: {
+            code: 'recipe-store-not-retained',
+            message: 'The recent history entry was not kept.',
+          },
+        };
+      } catch (error) {
+        return {
+          saved: false,
+          message:
+            'The service was stopped, but its recent history entry could not be saved.',
+          error: safeStoreError(
+            error,
+            'recipe-store-write-failed',
+            'The recent history entry could not be saved.',
+          ),
+        };
+      }
+    }
+
+    let recordClosedReason = null;
     if (!recipeCandidate.ok) {
       restartUnavailableReason = recipeCandidate.reason;
+      recordClosedReason = restartUnavailableReason;
     } else if (
       !store ||
       typeof store.upsert !== 'function' ||
@@ -1682,6 +1882,7 @@ export function createController({
         code: 'recipe-store-unavailable',
         message: 'Recipe storage is not available.',
       };
+      recordClosedReason = restartUnavailableReason;
     } else {
       const recipe = recipeCandidate.recipe;
       try {
@@ -1706,6 +1907,7 @@ export function createController({
             code: 'recipe-store-not-retained',
             message: 'The saved recipe was not kept among the recent recipes.',
           };
+          recordClosedReason = restartUnavailableReason;
         }
       } catch (error) {
         saveError = safeStoreError(
@@ -1716,6 +1918,26 @@ export function createController({
         restartUnavailableReason = 'recipe-store-save-failed';
         message =
           'The service was stopped, but its restart recipe could not be saved.';
+        recordClosedReason = restartUnavailableReason;
+      }
+    }
+
+    if (!restartSaved) {
+      // The stop is already verified. Even when no restartable recipe was
+      // retained, try to keep a safe display-only history entry so the service
+      // remains visible in Recently closed with Restart disabled and a reason.
+      const history = await recordClosedHistory(recordClosedReason);
+      if (history.saved) {
+        closedSaved = true;
+        closedId = history.id;
+      } else {
+        closedError = history.error;
+        if (saveError) {
+          message =
+            'The service was stopped, but neither its restart recipe nor its recent history could be saved.';
+        } else {
+          message = history.message;
+        }
       }
     }
 
@@ -1723,12 +1945,24 @@ export function createController({
     if (restartSaved) {
       return { ok: true, restartSaved: true, recipeId, snapshot };
     }
+    if (closedSaved) {
+      return {
+        ok: true,
+        restartSaved: false,
+        closedSaved: true,
+        closedId,
+        restartUnavailableReason,
+        snapshot,
+      };
+    }
     return {
       ok: true,
       restartSaved: false,
       restartUnavailableReason,
       ...(message ? { message } : {}),
-      ...(saveError ? { saveError } : {}),
+      ...(saveError || closedError
+        ? { saveError: saveError || closedError }
+        : {}),
       snapshot,
     };
   }

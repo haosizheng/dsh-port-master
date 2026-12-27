@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -157,24 +157,38 @@ function cloneRecipe(recipe) {
   };
 }
 
-function createFakeStore(seed = []) {
+function cloneClosed(entry) {
+  return entry && typeof entry === 'object' ? { ...entry } : entry;
+}
+
+function createFakeStore(seed = [], closedSeed = []) {
   let items = seed.map(cloneRecipe);
-  const calls = { load: 0, upsert: [], remove: [] };
+  let closedItems = closedSeed.map(cloneClosed);
+  let closedSequence = 0;
+  const calls = { load: 0, upsert: [], recordClosed: [], remove: [] };
   let loadError = null;
   let upsertError = null;
+  let recordClosedError = null;
   let removeError = null;
   let listError = null;
   let retainOnUpsert = true;
+  let retainOnRecordClosed = true;
   const store = {
     calls,
     get items() {
       return items.map(cloneRecipe);
+    },
+    get closedItems() {
+      return closedItems.map(cloneClosed);
     },
     setLoadError(error) {
       loadError = error;
     },
     setUpsertError(error) {
       upsertError = error;
+    },
+    setRecordClosedError(error) {
+      recordClosedError = error;
     },
     setRemoveError(error) {
       removeError = error;
@@ -185,6 +199,9 @@ function createFakeStore(seed = []) {
     setRetainOnUpsert(value) {
       retainOnUpsert = value;
     },
+    setRetainOnRecordClosed(value) {
+      retainOnRecordClosed = value;
+    },
     async load() {
       calls.load += 1;
       if (loadError) throw loadError;
@@ -193,6 +210,10 @@ function createFakeStore(seed = []) {
     list() {
       if (listError) throw listError;
       return items.map(cloneRecipe);
+    },
+    listClosed() {
+      if (listError) throw listError;
+      return closedItems.map(cloneClosed);
     },
     async upsert(recipe) {
       calls.upsert.push(cloneRecipe(recipe));
@@ -211,12 +232,35 @@ function createFakeStore(seed = []) {
       }
       return cloneRecipe(next);
     },
+    async recordClosed(input) {
+      calls.recordClosed.push(cloneClosed(input));
+      if (recordClosedError) throw recordClosedError;
+      closedSequence += 1;
+      const next = {
+        id:
+          typeof input.id === 'string'
+            ? input.id
+            : `closed-${String(closedSequence).padStart(24, '0')}`,
+        projectName: input.projectName,
+        url: input.url,
+        port: input.port,
+        reason: input.reason,
+        lastUsedAt: input.lastUsedAt,
+      };
+      if (!retainOnRecordClosed) return cloneClosed(next);
+      const index = closedItems.findIndex((entry) => entry.id === next.id);
+      if (index === -1) closedItems.push(next);
+      else closedItems[index] = next;
+      return cloneClosed(next);
+    },
     async remove(id) {
       calls.remove.push(id);
       if (removeError) throw removeError;
-      const before = items.length;
+      const beforeRecipes = items.length;
+      const beforeClosed = closedItems.length;
       items = items.filter((entry) => entry.id !== id);
-      return items.length !== before;
+      closedItems = closedItems.filter((entry) => entry.id !== id);
+      return items.length !== beforeRecipes || closedItems.length !== beforeClosed;
     },
   };
   return store;
@@ -284,7 +328,7 @@ function setup(options = {}) {
   const control = options.control ?? createFakeControl(world, options.controlOptions ?? {});
   const store = Object.hasOwn(options, 'store')
     ? options.store
-    : createFakeStore(options.seed ?? []);
+    : createFakeStore(options.seed ?? [], options.closedSeed ?? []);
   const projectInfo = options.projectInfo ?? createProjectInfo(fixture.projects);
   const clock = { now: NOW };
   const loggerCalls = [];
@@ -948,9 +992,32 @@ test('stopService succeeds honestly without a recipe when the command contains a
   assert.equal(Object.hasOwn(result, 'recipeId'), false);
   assert.equal(Object.hasOwn(result, 'saveError'), false);
   assert.deepEqual(store.calls.upsert, []);
+  assert.equal(result.closedSaved, true);
+  assert.match(result.closedId, /^closed-/);
+  assert.deepEqual(store.calls.recordClosed, [
+    {
+      id: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      reason: 'sensitive-argv',
+      lastUsedAt: NOW,
+    },
+  ]);
   assert.equal(JSON.stringify(result).includes('super-secret-value'), false);
   assert.deepEqual(result.snapshot.services, []);
-  assert.deepEqual(result.snapshot.recent, []);
+  assert.deepEqual(result.snapshot.recent, [
+    {
+      recipeId: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      lastUsedAt: NOW,
+      canRestart: false,
+      reason: 'sensitive-argv',
+      hasRecipe: false,
+    },
+  ]);
 });
 
 test('stopService succeeds honestly without a recipe when the command is ambiguous', async () => {
@@ -972,11 +1039,34 @@ test('stopService succeeds honestly without a recipe when the command is ambiguo
   assert.equal(result.restartUnavailableReason, 'ambiguous-command');
   assert.equal(Object.hasOwn(result, 'recipeId'), false);
   assert.deepEqual(store.calls.upsert, []);
+  assert.equal(result.closedSaved, true);
+  assert.match(result.closedId, /^closed-/);
+  assert.deepEqual(store.calls.recordClosed, [
+    {
+      id: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      reason: 'ambiguous-command',
+      lastUsedAt: NOW,
+    },
+  ]);
   assert.deepEqual(result.snapshot.services, []);
-  assert.deepEqual(result.snapshot.recent, []);
+  assert.deepEqual(result.snapshot.recent, [
+    {
+      recipeId: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      lastUsedAt: NOW,
+      canRestart: false,
+      reason: 'ambiguous-command',
+      hasRecipe: false,
+    },
+  ]);
 });
 
-test('stopService succeeds even when saving the recipe fails and reports that clearly', async () => {
+test('stopService keeps a display-only Recently closed row when saving the recipe fails', async () => {
   const { controller, store, clock } = setup();
   const before = await controller.getSnapshot();
   store.setUpsertError(
@@ -992,33 +1082,133 @@ test('stopService succeeds even when saving the recipe fails and reports that cl
   assert.equal(result.ok, true);
   assert.equal(result.restartSaved, false);
   assert.equal(result.restartUnavailableReason, 'recipe-store-save-failed');
-  assert.equal(
-    result.message,
-    'The service was stopped, but its restart recipe could not be saved.',
-  );
-  assert.deepEqual(result.saveError, {
-    code: 'recipe-store-write-failed',
-    message: 'The recipe file could not be saved.',
-  });
+  assert.equal(result.closedSaved, true);
+  assert.match(result.closedId, /^closed-/);
+  assert.equal(Object.hasOwn(result, 'message'), false);
+  assert.equal(Object.hasOwn(result, 'saveError'), false);
   assert.equal(Object.hasOwn(result, 'recipeId'), false);
   assert.equal(store.calls.upsert.length, 1);
+  assert.deepEqual(store.calls.recordClosed, [
+    {
+      id: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      reason: 'recipe-store-save-failed',
+      lastUsedAt: NOW + 7000,
+    },
+  ]);
   assert.deepEqual(store.items, []);
+  assert.equal(store.closedItems.length, 1);
   assert.deepEqual(result.snapshot.services, []);
-  assert.deepEqual(result.snapshot.recent, []);
+  assert.deepEqual(result.snapshot.recent, [
+    {
+      recipeId: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      lastUsedAt: NOW + 7000,
+      canRestart: false,
+      reason: 'recipe-store-save-failed',
+      hasRecipe: false,
+    },
+  ]);
   assert.deepEqual(result.snapshot.warnings, []);
 });
 
-test('stopService does not claim a restart recipe that the store did not retain', async () => {
+test('stopService falls back to a display-only row when the restart recipe is not retained', async () => {
   const { controller, store } = setup();
   store.setRetainOnUpsert(false);
   const result = await controller.stopService({ targetId: INITIAL_TARGET_ID });
   assert.equal(result.ok, true);
   assert.equal(result.restartSaved, false);
   assert.equal(result.restartUnavailableReason, 'recipe-store-not-retained');
-  assert.equal(typeof result.message, 'string');
+  assert.equal(result.closedSaved, true);
+  assert.match(result.closedId, /^closed-/);
+  assert.equal(Object.hasOwn(result, 'message'), false);
   assert.equal(Object.hasOwn(result, 'recipeId'), false);
   assert.equal(store.calls.upsert.length, 1);
+  assert.deepEqual(store.calls.recordClosed, [
+    {
+      id: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      reason: 'recipe-store-not-retained',
+      lastUsedAt: NOW,
+    },
+  ]);
+  assert.deepEqual(result.snapshot.recent, [
+    {
+      recipeId: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      lastUsedAt: NOW,
+      canRestart: false,
+      reason: 'recipe-store-not-retained',
+      hasRecipe: false,
+    },
+  ]);
+});
+
+test('stopService reports honestly when neither the recipe nor its closed-history fallback can be saved', async () => {
+  const { controller, store } = setup();
+  store.setUpsertError(
+    new RecipeStoreError(
+      'recipe-store-write-failed',
+      'The recipe file could not be saved.',
+    ),
+  );
+  store.setRecordClosedError(
+    new RecipeStoreError(
+      'recipe-store-write-failed',
+      'The recent history entry could not be saved.',
+    ),
+  );
+  const result = await controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(result.ok, true);
+  assert.equal(result.restartSaved, false);
+  assert.equal(result.restartUnavailableReason, 'recipe-store-save-failed');
+  assert.equal(Object.hasOwn(result, 'closedSaved'), false);
+  assert.equal(
+    result.message,
+    'The service was stopped, but neither its restart recipe nor its recent history could be saved.',
+  );
+  assert.deepEqual(result.saveError, {
+    code: 'recipe-store-write-failed',
+    message: 'The recipe file could not be saved.',
+  });
+  assert.equal(store.calls.upsert.length, 1);
+  assert.equal(store.calls.recordClosed.length, 1);
+  assert.deepEqual(result.snapshot.services, []);
   assert.deepEqual(result.snapshot.recent, []);
+});
+
+test('stopService records a display-only closure when a partial store cannot upsert recipes', async () => {
+  const { controller, store } = setup();
+  store.upsert = undefined;
+  const result = await controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(result.ok, true);
+  assert.equal(result.restartSaved, false);
+  assert.equal(result.restartUnavailableReason, 'recipe-store-unavailable');
+  assert.equal(result.closedSaved, true);
+  assert.match(result.closedId, /^closed-/);
+  assert.equal(store.calls.upsert.length, 0);
+  assert.deepEqual(store.calls.recordClosed, [
+    {
+      id: result.closedId,
+      projectName: 'shop',
+      url: 'http://localhost:5173',
+      port: 5173,
+      reason: 'recipe-store-unavailable',
+      lastUsedAt: NOW,
+    },
+  ]);
+  assert.equal(store.closedItems.length, 1);
+  assert.equal(result.snapshot.recent.length, 1);
+  assert.equal(result.snapshot.recent[0].reason, 'recipe-store-unavailable');
+  assert.equal(result.snapshot.recent[0].canRestart, false);
 });
 
 test('when no recipe store is supplied, snapshot warns and a stop still succeeds without saving', async () => {
@@ -1036,9 +1226,68 @@ test('when no recipe store is supplied, snapshot warns and a stop still succeeds
   assert.equal(result.ok, true);
   assert.equal(result.restartSaved, false);
   assert.equal(result.restartUnavailableReason, 'recipe-store-unavailable');
+  assert.equal(Object.hasOwn(result, 'closedSaved'), false);
   assert.equal(typeof result.message, 'string');
   assert.deepEqual(result.snapshot.services, []);
+  assert.deepEqual(result.snapshot.recent, []);
   assert.deepEqual(result.snapshot.warnings, before.warnings);
+});
+
+test('stopping the same un-restartable service again refreshes one closed-history entry', async () => {
+  const fixture = serviceFixture({
+    root: { command: 'vite --port 5173 --open' },
+  });
+  const { controller, store, world, clock } = setup({ fixture });
+  const first = await controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(first.closedSaved, true);
+
+  // The user starts the same service again outside Port Master, then stops it
+  // here a second time. It should update the existing Recently closed row.
+  for (const record of fixture.processes) {
+    world.addProcess(record, fixture.cwds.get(record.pid));
+  }
+  for (const entry of fixture.listeners) world.addListener(entry);
+  clock.now = NOW + 9000;
+
+  const second = await controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(second.closedSaved, true);
+  assert.equal(second.closedId, first.closedId);
+  assert.equal(store.closedItems.length, 1);
+  assert.equal(second.snapshot.recent.length, 1);
+  assert.equal(second.snapshot.recent[0].recipeId, first.closedId);
+  assert.equal(second.snapshot.recent[0].lastUsedAt, NOW + 9000);
+});
+
+test('stop still succeeds and says so when the closed-history record cannot be saved', async () => {
+  const fixture = serviceFixture({
+    root: { command: 'vite --port 5173 --open' },
+  });
+  const { controller, store } = setup({ fixture });
+  store.setRecordClosedError(
+    new RecipeStoreError('recipe-store-write-failed', 'The recipe file could not be saved.'),
+  );
+  const result = await controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(result.ok, true);
+  assert.equal(result.restartSaved, false);
+  assert.equal(result.restartUnavailableReason, 'ambiguous-command');
+  assert.equal(Object.hasOwn(result, 'closedSaved'), false);
+  assert.equal(result.saveError.code, 'recipe-store-write-failed');
+  assert.match(result.message, /recent/i);
+  assert.deepEqual(result.snapshot.recent, []);
+});
+
+test('stop does not claim a recent history entry that the store did not retain', async () => {
+  const fixture = serviceFixture({
+    root: { command: 'vite --port 5173 --open' },
+  });
+  const { controller, store } = setup({ fixture });
+  store.setRetainOnRecordClosed(false);
+  const result = await controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(result.ok, true);
+  assert.equal(result.restartSaved, false);
+  assert.equal(Object.hasOwn(result, 'closedSaved'), false);
+  assert.equal(typeof result.message, 'string');
+  assert.deepEqual(result.snapshot.recent, []);
 });
 
 test('a verified stop and forgetRecipe persist through the real recipe store', async (t) => {
@@ -1070,6 +1319,57 @@ test('a verified stop and forgetRecipe persist through the real recipe store', a
   assert.deepEqual(forgotten.snapshot.recent, []);
   const afterForget = createRecipeStore({ filePath, maxEntries: 8 });
   assert.deepEqual(await afterForget.load(), []);
+});
+
+test('an un-restartable stop stays in recently closed through a fresh controller and cannot be restarted', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'port-master-closed-'));
+  t.after(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+  const filePath = path.join(directory, 'storages', 'port-master', 'recipes.json');
+  const store = createRecipeStore({ filePath, maxEntries: 8 });
+  const fixture = serviceFixture({
+    root: {
+      command: 'vite --port 5173 --open',
+      executable: `${PROJECT}/node_modules/.bin/vite`,
+    },
+    projects: new Map([[PROJECT, { name: 'shop', framework: 'vite' }]]),
+  });
+  const first = setup({ fixture, store });
+  first.clock.now = NOW + 4000;
+  const result = await first.controller.stopService({ targetId: INITIAL_TARGET_ID });
+  assert.equal(result.ok, true);
+  assert.equal(result.closedSaved, true);
+  assert.equal(result.snapshot.recent.length, 1);
+  assert.equal(result.snapshot.recent[0].canRestart, false);
+  assert.equal(result.snapshot.recent[0].reason, 'ambiguous-command');
+  assert.equal(result.snapshot.recent[0].hasRecipe, false);
+
+  // A fresh controller and store see the entry after a DSH restart. Only the
+  // safe display fields were persisted: no argv/command/cwd was recorded.
+  const reopened = createRecipeStore({ filePath, maxEntries: 8 });
+  assert.deepEqual(await reopened.load(), []);
+  const closed = reopened.listClosed();
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].id, result.closedId);
+  assert.deepEqual(closed[0], {
+    id: result.closedId,
+    projectName: 'shop',
+    url: 'http://localhost:5173',
+    port: 5173,
+    reason: 'ambiguous-command',
+    lastUsedAt: NOW + 4000,
+  });
+  const raw = await readFile(filePath, 'utf8');
+  assert.equal(raw.includes('--open'), false);
+
+  const second = setup({ world: createWorld({}), store: reopened });
+  const snapshot = await second.controller.getSnapshot();
+  assert.deepEqual(snapshot.recent, result.snapshot.recent);
+  const restart = await second.controller.restartRecipe({ recipeId: result.closedId });
+  assert.equal(restart.ok, false);
+  assert.equal(restart.code, 'recipe-not-found');
+  assert.deepEqual(second.world.listeners, []);
 });
 
 // --- recent recipes ---------------------------------------------------------
@@ -1110,6 +1410,96 @@ test('recent recipes are sorted by last use and capped by recentLimit', async ()
   ]);
   assert.equal(JSON.stringify(snapshot.recent).includes('old.js'), false);
   assert.equal(JSON.stringify(snapshot.recent).includes('argv'), false);
+});
+
+test('recently closed history and restartable recipes share one order and recentLimit', async () => {
+  const recipeOld = savedRecipe({
+    argv: ['node', 'old.js'],
+    port: 4100,
+    projectName: 'recipe-old',
+    now: NOW - 4000,
+  });
+  const recipeNew = savedRecipe({
+    argv: ['node', 'new.js'],
+    port: 4200,
+    projectName: 'recipe-new',
+    now: NOW - 1000,
+  });
+  const closedNewer = {
+    id: 'closed-000000000000000000000001',
+    projectName: 'complex-new',
+    url: 'http://localhost:5300',
+    port: 5300,
+    reason: 'sensitive-argv',
+    lastUsedAt: NOW - 2000,
+  };
+  const closedOldest = {
+    id: 'closed-000000000000000000000002',
+    projectName: 'complex-old',
+    url: 'http://localhost:5400',
+    port: 5400,
+    reason: 'ambiguous-command',
+    lastUsedAt: NOW - 5000,
+  };
+  const store = createFakeStore([recipeOld, recipeNew], [closedNewer, closedOldest]);
+  const { controller } = setup({
+    world: createWorld({}),
+    store,
+    config: { recentLimit: 3 },
+    fixture: { projects: new Map() },
+  });
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.recent, [
+    expectedRecent(recipeNew),
+    {
+      recipeId: closedNewer.id,
+      projectName: 'complex-new',
+      url: 'http://localhost:5300',
+      port: 5300,
+      lastUsedAt: closedNewer.lastUsedAt,
+      canRestart: false,
+      reason: 'sensitive-argv',
+      hasRecipe: false,
+    },
+    expectedRecent(recipeOld),
+  ]);
+});
+
+test('a saved restartable recipe takes precedence over an older closed-history row for the same service', async () => {
+  const recipe = savedRecipe({ now: NOW - 1000 });
+  const closed = {
+    id: 'closed-000000000000000000000004',
+    projectName: 'shop',
+    url: 'http://localhost:5173',
+    port: 5173,
+    reason: 'ambiguous-command',
+    lastUsedAt: NOW - 500,
+  };
+  const store = createFakeStore([recipe], [closed]);
+  const { controller } = setup({
+    world: createWorld({}),
+    store,
+    fixture: { projects: new Map() },
+  });
+  const snapshot = await controller.getSnapshot();
+  assert.deepEqual(snapshot.recent, [expectedRecent(recipe)]);
+});
+
+test('a recently closed service is hidden while the same project and port is running again', async () => {
+  const closed = {
+    id: 'closed-000000000000000000000003',
+    projectName: 'shop',
+    url: 'http://localhost:5173',
+    port: 5173,
+    reason: 'ambiguous-command',
+    lastUsedAt: NOW - 1000,
+  };
+  const store = createFakeStore([], [closed]);
+  const { controller } = setup({ store });
+  const snapshot = await controller.getSnapshot();
+  assert.equal(snapshot.services.length, 1);
+  assert.deepEqual(snapshot.recent, []);
+  assert.equal(store.closedItems.length, 1);
 });
 
 test('a recent recipe is hidden while the same external service is running', async () => {

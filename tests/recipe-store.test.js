@@ -478,3 +478,181 @@ test('load checks file size before reading and treats an oversized file as corru
   assert.equal((await readFile(filePath, 'utf8')).length, 4 * 1024 * 1024 + 1);
   assert.deepEqual(store.list(), []);
 });
+
+// --- recently closed history without a restart recipe -----------------------
+
+function makeClosed(overrides = {}) {
+  return {
+    projectName: 'complex-app',
+    url: 'http://localhost:5173',
+    port: 5173,
+    reason: 'ambiguous-command',
+    lastUsedAt: 1000,
+    ...overrides,
+  };
+}
+
+test('recordClosed persists a non-restartable history entry beside recipes and survives reopening', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  const recipe = makeRecipe('alpha', 1000);
+  await store.upsert(recipe);
+
+  const closed = await store.recordClosed(makeClosed({ lastUsedAt: 2000 }));
+  assert.match(closed.id, /^closed-[0-9a-f]{24}$/);
+  assert.deepEqual(closed, {
+    id: closed.id,
+    projectName: 'complex-app',
+    url: 'http://localhost:5173',
+    port: 5173,
+    reason: 'ambiguous-command',
+    lastUsedAt: 2000,
+  });
+  assert.deepEqual(store.list(), [recipe], 'closed history must not become an executable recipe');
+  assert.deepEqual(store.listClosed(), [closed]);
+
+  const disk = JSON.parse(await readFile(filePath, 'utf8'));
+  assert.equal(disk.version, 1);
+  assert.deepEqual(disk.recipes, [recipe]);
+  assert.deepEqual(disk.closed, [closed]);
+
+  const reopened = createRecipeStore({ filePath });
+  assert.deepEqual(await reopened.load(), [recipe]);
+  assert.deepEqual(reopened.listClosed(), [closed]);
+});
+
+test('closed history keeps only whitelisted display fields and never secret argv or commands', async (t) => {
+  const { filePath, store } = await setup(t);
+  const saved = await store.recordClosed({
+    ...makeClosed({ reason: 'sensitive-argv' }),
+    argv: ['node', 'server.js', '--api-key', 'SECRET-VALUE'],
+    command: 'node server.js --api-key SECRET-VALUE',
+    cwd: '/Users/alice/private-project',
+    env: { API_KEY: 'SECRET-VALUE' },
+  });
+
+  assert.deepEqual(Object.keys(saved).sort(), [
+    'id',
+    'lastUsedAt',
+    'port',
+    'projectName',
+    'reason',
+    'url',
+  ]);
+  const raw = await readFile(filePath, 'utf8');
+  assert.equal(raw.includes('SECRET-VALUE'), false);
+  assert.equal(raw.includes('/Users/alice/private-project'), false);
+  assert.equal(raw.includes('"argv"'), false);
+  assert.deepEqual(store.list(), []);
+});
+
+test('recipes and closed history share one recency cap and can each be removed by id', async (t) => {
+  const { filePath, store } = await setup(t, { maxEntries: 2 });
+  const older = makeRecipe('older', 100);
+  const newest = makeRecipe('newest', 400);
+  await store.upsert(older);
+  const closed = await store.recordClosed(makeClosed({ lastUsedAt: 300 }));
+  assert.deepEqual(store.listClosed().map((entry) => entry.id), [closed.id]);
+  assert.deepEqual(store.list().map((entry) => entry.id), ['older']);
+  // A newer recipe and an older closed entry compete for the same two slots:
+  // the older recipe is evicted rather than letting recipes bypass history.
+  await store.upsert(newest);
+  assert.deepEqual(store.list().map((entry) => entry.id), ['newest']);
+  assert.deepEqual(store.listClosed().map((entry) => entry.id), [closed.id]);
+
+  const middleClosed = await store.recordClosed(makeClosed({ lastUsedAt: 350, projectName: 'middle' }));
+  assert.deepEqual(store.list().map((entry) => entry.id), ['newest']);
+  assert.deepEqual(store.listClosed().map((entry) => entry.id), [middleClosed.id]);
+
+  assert.equal(await store.remove(middleClosed.id), true);
+  assert.equal(await store.remove(middleClosed.id), false);
+  assert.deepEqual(store.listClosed(), []);
+  assert.deepEqual(store.list().map((entry) => entry.id), ['newest']);
+
+  const reopened = createRecipeStore({ filePath, maxEntries: 2 });
+  assert.deepEqual((await reopened.load()).map((entry) => entry.id), ['newest']);
+  assert.deepEqual(reopened.listClosed(), []);
+});
+
+test('invalid or damaged closed history is rejected without rewriting the store', async (t) => {
+  const { filePath, store } = await setup(t);
+  await store.load();
+  for (const bad of [
+    null,
+    makeClosed({ projectName: '' }),
+    makeClosed({ url: 'not a url' }),
+    makeClosed({ port: 0 }),
+    makeClosed({ reason: 'made-up-reason' }),
+    makeClosed({ lastUsedAt: NaN }),
+  ]) {
+    await assert.rejects(store.recordClosed(bad), isStoreError('recipe-store-invalid'));
+  }
+  await assert.rejects(stat(filePath), (error) => error.code === 'ENOENT');
+
+  const original = JSON.stringify({
+    version: 1,
+    recipes: [],
+    closed: [{ ...makeClosed(), id: 'closed-bad', reason: 'made-up-reason' }],
+  });
+  await writeRecipeFile(filePath, original);
+  await assert.rejects(store.load(), isStoreError('recipe-store-corrupt'));
+  assert.equal(await readFile(filePath, 'utf8'), original);
+  assert.deepEqual(store.listClosed(), []);
+});
+
+
+test('recordClosed with the same explicit id updates that history row in place', async (t) => {
+  const { store } = await setup(t);
+  const id = 'closed-0000000000000000000000aa';
+  const first = await store.recordClosed(makeClosed({ id, lastUsedAt: 100 }));
+  const second = await store.recordClosed(
+    makeClosed({ id, projectName: 'renamed', lastUsedAt: 250 }),
+  );
+  assert.equal(first.id, id);
+  assert.deepEqual(second, {
+    id,
+    projectName: 'renamed',
+    url: 'http://localhost:5173',
+    port: 5173,
+    reason: 'ambiguous-command',
+    lastUsedAt: 250,
+  });
+  assert.deepEqual(store.listClosed(), [second]);
+});
+
+test('closed history accepts truthful recipe-save fallback reasons and rejects unknown reasons', async (t) => {
+  const { store } = await setup(t);
+  for (const reason of [
+    'recipe-store-save-failed',
+    'recipe-store-not-retained',
+    'recipe-store-unavailable',
+  ]) {
+    const saved = await store.recordClosed(makeClosed({ reason }));
+    assert.equal(saved.reason, reason);
+  }
+  await assert.rejects(
+    store.recordClosed(makeClosed({ reason: 'made-up-reason' })),
+    isStoreError('recipe-store-invalid'),
+  );
+});
+
+test('saving or forgetting a restartable recipe clears only its matching display-only history', async (t) => {
+  const { store } = await setup(t);
+  const sameService = await store.recordClosed(
+    makeClosed({ projectName: 'shop', port: 5173, url: 'http://localhost:5173' }),
+  );
+  const otherPort = await store.recordClosed(
+    makeClosed({ projectName: 'shop', port: 8080, url: 'http://localhost:8080' }),
+  );
+
+  await store.upsert(makeRecipe('shop-recipe', 2000));
+  assert.deepEqual(store.listClosed().map((entry) => entry.id), [otherPort.id]);
+  assert.equal(store.listClosed().some((entry) => entry.id === sameService.id), false);
+
+  const hiddenAgain = await store.recordClosed(
+    makeClosed({ projectName: 'shop', port: 5173, url: 'http://localhost:5173' }),
+  );
+  assert.equal(await store.remove('shop-recipe'), true);
+  assert.deepEqual(store.listClosed().map((entry) => entry.id), [otherPort.id]);
+  assert.equal(store.listClosed().some((entry) => entry.id === hiddenAgain.id), false);
+});

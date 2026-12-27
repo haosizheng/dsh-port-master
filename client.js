@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({
       'loadError.background': '刷新失败，正在显示上次结果。',
       'loadError.retry': '重试',
       'section.starting': '启动中',
-      'section.recent': '最近结束',
+      'section.recent': '最近关闭',
       'section.warnings': '提示',
       'services.untitled': '未命名本地服务',
       'services.empty.title': '现在没有需要处理的本地开发服务。',
@@ -91,11 +91,11 @@ window.__ModuleLoader__.load({
       'starting.cancel': '停止等待',
       'starting.cancelLabel': '停止等待「{project}」',
       'logs.show': '查看日志',
-      'recent.empty': '还没有最近结束的服务。',
-      'recent.lastUsed': '上次使用：{time}',
-      'recent.restart': '重新开启',
-      'recent.restarting': '正在重新开启…',
-      'recent.restartLabel': '重新开启「{project}」',
+      'recent.empty': '还没有最近关闭的服务。',
+      'recent.lastUsed': '关闭时间：{time}',
+      'recent.restart': '重新启动',
+      'recent.restarting': '正在重新启动…',
+      'recent.restartLabel': '重新启动「{project}」',
       'recent.forget': '忘记启动方式',
       'recent.forgetting': '正在删除启动方式…',
       'recent.forgetLabel': '忘记「{project}」的启动方式',
@@ -103,7 +103,7 @@ window.__ModuleLoader__.load({
       'list.separator': '、',
       'stop.title': '结束「{project}」？',
       'stop.body': '将停止 {urls}。内存：{memory}；运行时长：{uptime}。',
-      'stop.note': '端口管家会尝试记住这次启动方式。若无法保存（例如命令含敏感信息），结束后将不能在这里重新开启。',
+      'stop.note': '结束前会试着记下它是怎么启动的。有些启动方式记不下来，结束后仍会留在「最近关闭」里，但不能重新启动。',
       'stop.confirm': '结束服务',
       'stop.busy': '正在结束…',
       'stop.forceTitle': '仍在运行，强制结束？',
@@ -111,26 +111,27 @@ window.__ModuleLoader__.load({
       'stop.forceConfirm': '强制结束',
       'stop.forceBusy': '正在强制结束…',
       'cancelStart.title': '停止等待「{project}」？',
-      'cancelStart.body': '将停止仍在启动的服务，并保留启动方式供之后重新开启。',
+      'cancelStart.body': '将停止仍在启动的服务，并保留启动方式，之后可在「最近关闭」里重新启动。',
       'cancelStart.confirm': '停止等待',
       'cancelStart.busy': '正在停止…',
       'forget.title': '忘记「{project}」的启动方式？',
-      'forget.body': '将删除保存的启动方式，之后无法在「最近结束」中重新开启这个服务。',
+      'forget.body': '将删除保存的启动方式，并从「最近关闭」里移除这个服务，之后不能在这里重新启动它。',
       'forget.confirm': '忘记启动方式',
       'forget.busy': '正在删除启动方式…',
-      'status.stoppedSaved': '已结束「{project}」，并记住了启动方式，可在「最近结束」中重新开启。',
-      'status.stoppedNotSaved': '已结束「{project}」，但没有记住可用的启动方式。',
+      'status.stoppedSaved': '已结束「{project}」。已记下启动方式，可在「最近关闭」里重新启动。',
+      'status.stoppedNotSaved': '已结束「{project}」，但没有保存下可用的启动方式，也没能记入「最近关闭」。',
+      'status.stoppedClosed': '已结束「{project}」。它已在「最近关闭」里，但不能重新启动。',
       'status.stale': '服务状态已经变化，列表已刷新，请重新确认。',
-      'status.restarted': '已重新开启：{url}',
-      'status.restartedNoUrl': '服务已重新开启。',
+      'status.restarted': '已重新启动：{url}',
+      'status.restartedNoUrl': '服务已重新启动。',
       'status.restartedPortChanged': '端口 {port} 当时不可用，服务现在运行在 {url}。',
-      'status.restartedNotSaved': '服务已重新开启，但新的启动方式和端口未能保存；下次重新开启可能仍使用旧的启动方式或端口。',
+      'status.restartedNotSaved': '服务已重新启动，但新的启动方式和端口未能保存；下次重新启动可能仍使用旧的启动方式或端口。',
       'status.restartStarting': '服务仍在启动，但暂未检测到端口。',
       'status.cancelStartDone': '已停止等待「{project}」。',
       'status.cancelStartGone': '这个服务已不在启动中。',
-      'status.forgot': '已删除「{project}」的启动方式，之后不能在这里重新开启这项服务。',
+      'status.forgot': '已删除「{project}」的启动方式，并从「最近关闭」里移除，之后不能在这里重新启动这项服务。',
       'status.forgetGone': '这个启动方式已经不存在了。',
-      'warning.recipe-store-unavailable': '保存的启动方式暂时不可用；「最近结束」和重新开启可能无法使用。',
+      'warning.recipe-store-unavailable': '保存的启动方式暂时不可用；「最近关闭」和重新启动可能无法使用。',
       'warning.recipe-store-unreadable': '无法读取保存的启动方式。',
       'warning.recipe-store-corrupt': '保存的启动方式已损坏，无法读取。',
       'warning.recipe-store-invalid': '部分保存的启动方式无法使用。',
@@ -151,25 +152,25 @@ window.__ModuleLoader__.load({
       'error.alreadyRunning': '这个服务已经在运行。',
       'error.notRunning': '这个服务已不在运行中。',
       'error.recipeUnavailable': '这个服务的启动方式已不可用。',
-      'error.noPort': '原端口和附近端口都不可用，未重新开启服务。',
+      'error.noPort': '原端口和附近端口都被占用了，没有重新启动服务。',
       'error.startupTimeout': '服务仍在启动，但暂未检测到可访问的端口。',
       'error.launchFailed': '启动失败，服务还没准备好就退出了。',
       'error.stopFailed': '无法停止服务，请重试。',
       'error.stopUnconfirmed': '结束结果未能通过扫描确认，请刷新后查看。',
       'error.recipeNotFound': '找不到这个启动方式，列表可能已经变化。',
       'error.storeUnavailable': '保存的启动方式暂时不可用，操作未完成。',
-      'reason.sensitive-argv': '启动命令可能包含敏感信息，因此没有保存启动方式。',
-      'reason.ambiguous-command': '无法确定原来的启动方式，因此不能重新开启。',
-      'reason.cwd-missing': '项目目录已不存在，因此不能重新开启。',
-      'reason.cwd-unreadable': '无法读取项目目录，因此暂时不能重新开启。',
-      'reason.executable-missing': '原来的启动程序已不存在，因此不能重新开启。',
-      'reason.invalid-recipe': '保存的启动方式已失效，因此不能重新开启。',
-      'reason.no-port-available': '原端口和附近端口都不可用，因此不能重新开启。',
-      'reason.recipe-store-unavailable': '保存的启动方式暂时不可用，因此不能重新开启。',
-      'reason.recipe-store-save-failed': '启动方式未能保存，因此不能重新开启。',
-      'reason.recipe-store-not-retained': '启动方式没有保留在「最近结束」中，因此不能重新开启。',
-      'reason.recipe-unavailable': '保存的启动方式当前不可用，因此不能重新开启。',
-      'reason.generic': '暂时无法重新开启这个服务。',
+      'reason.sensitive-argv': '启动命令里可能有密码或密钥，所以没有保存，不能重新启动。',
+      'reason.ambiguous-command': '看不出它原来是怎么启动的，所以不能重新启动。',
+      'reason.cwd-missing': '原来启动它的文件夹已经不在了，所以不能重新启动。',
+      'reason.cwd-unreadable': '现在读不到原来启动它的文件夹，所以暂时不能重新启动。',
+      'reason.executable-missing': '找不到原来的启动程序，所以不能重新启动。',
+      'reason.invalid-recipe': '保存的启动方式已经不能用了，所以不能重新启动。',
+      'reason.no-port-available': '原端口和附近的端口都被占用了，所以不能重新启动。',
+      'reason.recipe-store-unavailable': '保存的启动方式暂时读不到，所以不能重新启动。',
+      'reason.recipe-store-save-failed': '启动方式没有保存成功，所以不能重新启动。',
+      'reason.recipe-store-not-retained': '启动方式没有留在「最近关闭」里，所以不能重新启动。',
+      'reason.recipe-unavailable': '保存的启动方式现在用不了，所以不能重新启动。',
+      'reason.generic': '这个服务现在不能重新启动。',
     };
     const DICT_EN = {
       'value.unknown': '—',
@@ -186,7 +187,7 @@ window.__ModuleLoader__.load({
       'loadError.background': 'Refresh failed; showing the last result.',
       'loadError.retry': 'Retry',
       'section.starting': 'Starting',
-      'section.recent': 'Recently stopped',
+      'section.recent': 'Recently closed',
       'section.warnings': 'Notes',
       'services.untitled': 'Untitled local service',
       'services.empty.title': 'There are no local development services that need attention right now.',
@@ -236,11 +237,11 @@ window.__ModuleLoader__.load({
       'starting.cancel': 'Stop waiting',
       'starting.cancelLabel': 'Stop waiting for “{project}”',
       'logs.show': 'View log',
-      'recent.empty': 'No recently stopped services yet.',
-      'recent.lastUsed': 'Last used: {time}',
-      'recent.restart': 'Start again',
-      'recent.restarting': 'Starting again…',
-      'recent.restartLabel': 'Start again for “{project}”',
+      'recent.empty': 'No recently closed services yet.',
+      'recent.lastUsed': 'Closed: {time}',
+      'recent.restart': 'Restart',
+      'recent.restarting': 'Restarting…',
+      'recent.restartLabel': 'Restart “{project}”',
       'recent.forget': 'Forget start method',
       'recent.forgetting': 'Forgetting start method…',
       'recent.forgetLabel': 'Forget the start method for “{project}”',
@@ -248,7 +249,7 @@ window.__ModuleLoader__.load({
       'list.separator': ', ',
       'stop.title': 'Stop “{project}”?',
       'stop.body': 'This will stop {urls}. Memory: {memory}; running for {uptime}.',
-      'stop.note': 'Port Master will try to remember how to start this. If it can’t be saved (for example, the command contains sensitive information), you won’t be able to restart it here after stopping.',
+      'stop.note': 'Port Master will try to remember how to start this. Some start methods cannot be saved; the service will still appear in Recently closed afterward, but Restart will be unavailable.',
       'stop.confirm': 'Stop service',
       'stop.busy': 'Stopping…',
       'stop.forceTitle': 'Still running. Force stop?',
@@ -256,26 +257,27 @@ window.__ModuleLoader__.load({
       'stop.forceConfirm': 'Force stop',
       'stop.forceBusy': 'Forcing stop…',
       'cancelStart.title': 'Stop waiting for “{project}”?',
-      'cancelStart.body': 'This stops the service that is still starting and keeps its start method for later.',
+      'cancelStart.body': 'This stops the service that is still starting and keeps its start method so you can restart it later from Recently closed.',
       'cancelStart.confirm': 'Stop waiting',
       'cancelStart.busy': 'Stopping…',
       'forget.title': 'Forget the start method for “{project}”?',
-      'forget.body': 'This deletes the saved start method. You won’t be able to start this service from Recently stopped afterward.',
+      'forget.body': 'This deletes the saved start method and removes this service from Recently closed. You won’t be able to restart it here afterward.',
       'forget.confirm': 'Forget start method',
       'forget.busy': 'Forgetting start method…',
-      'status.stoppedSaved': 'Stopped “{project}” and saved how to start it. You can start it again from Recently stopped.',
-      'status.stoppedNotSaved': 'Stopped “{project}”, but no usable start method was saved.',
+      'status.stoppedSaved': 'Stopped “{project}” and saved how to start it. You can restart it from Recently closed.',
+      'status.stoppedNotSaved': 'Stopped “{project}”, but its start method and recent history could not be saved.',
+      'status.stoppedClosed': 'Stopped “{project}”. It is now in Recently closed, but cannot be restarted.',
       'status.stale': 'The service state changed. The list was refreshed; please check again.',
-      'status.restarted': 'Started again: {url}',
-      'status.restartedNoUrl': 'The service started again.',
+      'status.restarted': 'Restarted: {url}',
+      'status.restartedNoUrl': 'The service restarted.',
       'status.restartedPortChanged': 'Port {port} was unavailable. The service is now at {url}.',
-      'status.restartedNotSaved': 'The service started again, but the new start method and port could not be saved. Starting it again later may use the old method or port.',
+      'status.restartedNotSaved': 'The service restarted, but the new start method and port could not be saved. Restarting it again later may use the old method or port.',
       'status.restartStarting': 'The service is still starting, and no port has been detected yet.',
       'status.cancelStartDone': 'Stopped waiting for “{project}”.',
       'status.cancelStartGone': 'This service is no longer starting.',
-      'status.forgot': 'Deleted the saved start method for “{project}”. You can’t reopen this service here afterward.',
+      'status.forgot': 'Deleted the saved start method for “{project}” and removed it from Recently closed. You can’t restart this service here afterward.',
       'status.forgetGone': 'That saved start method no longer exists.',
-      'warning.recipe-store-unavailable': 'Saved start methods are unavailable; Recently stopped and starting again may not work.',
+      'warning.recipe-store-unavailable': 'Saved start methods are unavailable; Recently closed and Restart may not work.',
       'warning.recipe-store-unreadable': 'Saved start methods could not be read.',
       'warning.recipe-store-corrupt': 'The saved start methods are damaged and could not be read.',
       'warning.recipe-store-invalid': 'Some saved start methods cannot be used.',
@@ -296,25 +298,25 @@ window.__ModuleLoader__.load({
       'error.alreadyRunning': 'This service is already running.',
       'error.notRunning': 'This service is no longer running.',
       'error.recipeUnavailable': 'The start method for this service is no longer usable.',
-      'error.noPort': 'The original port and nearby ports are unavailable, so the service was not started.',
+      'error.noPort': 'The original port and nearby ports are unavailable, so the service was not restarted.',
       'error.startupTimeout': 'The service is still starting, but no reachable port has been detected yet.',
       'error.launchFailed': 'The service failed to start or exited before it was ready.',
       'error.stopFailed': 'The service could not be stopped. Try again.',
       'error.stopUnconfirmed': 'The stop could not be confirmed by a scan. Refresh to see the current state.',
       'error.recipeNotFound': 'That saved start method was not found; the list may have changed.',
       'error.storeUnavailable': 'Saved start methods are unavailable, so the action was not completed.',
-      'reason.sensitive-argv': 'The start command may contain sensitive information, so a start method was not saved.',
-      'reason.ambiguous-command': 'The original start command could not be determined, so it cannot be started again.',
-      'reason.cwd-missing': 'The project folder no longer exists, so it cannot be started again.',
-      'reason.cwd-unreadable': 'The project folder cannot be read, so it cannot be started again right now.',
-      'reason.executable-missing': 'The program used to start it is missing, so it cannot be started again.',
-      'reason.invalid-recipe': 'The saved start method is no longer valid, so it cannot be started again.',
-      'reason.no-port-available': 'The original port and nearby ports are unavailable, so it cannot be started again.',
-      'reason.recipe-store-unavailable': 'Saved start methods are unavailable, so it cannot be started again right now.',
-      'reason.recipe-store-save-failed': 'The start method could not be saved, so it cannot be started again.',
-      'reason.recipe-store-not-retained': 'The start method was not kept in Recently stopped, so it cannot be started again.',
-      'reason.recipe-unavailable': 'The saved start method is currently unavailable.',
-      'reason.generic': 'This service cannot be started again right now.',
+      'reason.sensitive-argv': 'The start command may contain a password or key, so it was not saved and cannot be restarted.',
+      'reason.ambiguous-command': 'Port Master cannot tell how this service was started, so it cannot be restarted.',
+      'reason.cwd-missing': 'The folder this service was started from no longer exists, so it cannot be restarted.',
+      'reason.cwd-unreadable': 'Port Master cannot read the folder this service was started from right now.',
+      'reason.executable-missing': 'The program used to start this service is missing, so it cannot be restarted.',
+      'reason.invalid-recipe': 'The saved start method is no longer usable, so it cannot be restarted.',
+      'reason.no-port-available': 'The original port and nearby ports are all in use, so it cannot be restarted.',
+      'reason.recipe-store-unavailable': 'The saved start method is unavailable right now, so it cannot be restarted.',
+      'reason.recipe-store-save-failed': 'The start method could not be saved, so it cannot be restarted.',
+      'reason.recipe-store-not-retained': 'The start method was not kept in Recently closed, so it cannot be restarted.',
+      'reason.recipe-unavailable': 'The saved start method is unavailable right now, so it cannot be restarted.',
+      'reason.generic': 'This service cannot be restarted right now.',
     };
     // Runtime dictionaries: END
 
@@ -583,8 +585,35 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    // Only a successful restart result may turn its observed address into a
+    // clickable link. Failed actions never become links just because an error
+    // payload happens to carry a url-shaped field.
+    function statusLinkUrl(status) {
+      if (!isRecord(status) || !isRecord(status.params)) return null;
+      if (status.tone !== 'success' && status.tone !== 'warning') return null;
+      if (typeof status.key !== 'string' || !status.key.startsWith('status.restarted')) {
+        return null;
+      }
+      return safeHttpUrl(status.params.url);
+    }
+
+    // An unavailable Restart stays focusable through aria-disabled instead of
+    // the native disabled attribute, so keyboard and screen-reader users can
+    // still discover its label and the explanation referenced by aria-describedby.
+    function restartButtonState(canRestart, anyBusy, recipeId) {
+      if (!canRestart) {
+        return { disabled: false, ariaDisabled: true, activatable: false };
+      }
+      const unavailable = anyBusy || recipeId === null;
+      return {
+        disabled: unavailable,
+        ariaDisabled: false,
+        activatable: !unavailable,
+      };
+    }
+
     // The port the user expected: the saved start method's port (from the
-    // Recently stopped entry they clicked) when known, otherwise the launch
+    // Recently closed entry they clicked) when known, otherwise the launch
     // target the controller reports. The address shown always comes from
     // actualUrlFromResult, never from this expected port.
     function restartExpectedPort(result, savedPort) {
@@ -755,11 +784,11 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
-.port-master .pm-button:hover:not(:disabled) {
+.port-master .pm-button:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
 }
-.port-master .pm-button:active:not(:disabled) {
+.port-master .pm-button:active:not(:disabled):not([aria-disabled="true"]) {
   background: var(--dsw-alias-bg-overlay);
 }
 .port-master .pm-button:focus-visible,
@@ -767,12 +796,14 @@ window.__ModuleLoader__.load({
 .port-master .pm-log-summary:focus-visible,
 .port-master .pm-log:focus-visible,
 .port-master .pm-url:focus-visible,
+.port-master .pm-status-link:focus-visible,
 .port-master .pm-status:focus-visible,
 .port-master .pm-title:focus-visible {
   outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 2px;
 }
-.port-master .pm-button:disabled {
+.port-master .pm-button:disabled,
+.port-master .pm-button[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -781,7 +812,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-brand-primary);
   color: var(--dsw-alias-bg-base);
 }
-.port-master .pm-button-primary:hover:not(:disabled) {
+.port-master .pm-button-primary:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--dsw-alias-brand-primary);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 86%, var(--dsw-alias-label-secondary));
 }
@@ -794,7 +825,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-bg-base);
 }
-.port-master .pm-button-danger:hover:not(:disabled) {
+.port-master .pm-button-danger:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--dsw-alias-state-error-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 86%, var(--dsw-alias-label-primary));
 }
@@ -803,7 +834,7 @@ window.__ModuleLoader__.load({
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, var(--dsw-alias-border-l1));
   background: transparent;
 }
-.port-master .pm-button-danger-ghost:hover:not(:disabled) {
+.port-master .pm-button-danger-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
   border-color: var(--dsw-alias-state-error-primary);
 }
@@ -935,6 +966,18 @@ window.__ModuleLoader__.load({
 .port-master .pm-url:hover {
   text-decoration-thickness: 2px;
 }
+.port-master .pm-status-link {
+  color: var(--dsw-alias-brand-primary);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  border-radius: 4px;
+}
+.port-master .pm-status-link:hover {
+  text-decoration-thickness: 2px;
+}
 .port-master .pm-url-unknown {
   text-decoration: none;
   color: var(--dsw-alias-label-secondary);
@@ -1048,14 +1091,44 @@ window.__ModuleLoader__.load({
   flex-wrap: wrap;
   margin-top: 2px;
 }
-.port-master .pm-reason {
-  margin: 0;
-  padding-left: 8px;
-  border-left: 3px solid var(--dsw-alias-state-warn-primary);
-  color: var(--dsw-alias-label-secondary);
+.port-master .pm-restart-wrap {
+  position: relative;
+  display: inline-flex;
+  border-radius: 9px;
+}
+.port-master .pm-tooltip {
+  position: absolute;
+  z-index: 30;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: min(280px, calc(100vw - 48px));
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
   font-size: 12.5px;
+  font-weight: 400;
   line-height: 1.5;
-  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease;
+}
+.port-master .pm-restart-wrap:hover .pm-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+.port-master .pm-restart-wrap:focus-within .pm-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 .port-master .pm-starting-note {
   margin: 0;
@@ -1281,6 +1354,10 @@ window.__ModuleLoader__.load({
   }
   .port-master .pm-card-actions {
     justify-content: flex-start;
+  }
+  .port-master .pm-tooltip {
+    right: auto;
+    left: 0;
   }
   .port-master .pm-dialog {
     padding: 16px;
@@ -1739,6 +1816,8 @@ window.__ModuleLoader__.load({
       const url = trimmedText(entry.url) || t('value.unknown');
       const recipeId = trimmedText(entry.recipeId);
       const canRestart = entry.canRestart === true;
+      const reasonText = t(reasonCopyKey(entry.reason));
+      const hasRecipe = entry.hasRecipe !== false;
       const lastUsedAt =
         typeof entry.lastUsedAt === 'number' && Number.isFinite(entry.lastUsedAt)
           ? entry.lastUsedAt
@@ -1746,6 +1825,40 @@ window.__ModuleLoader__.load({
       const restarting = Boolean(busy && busy.kind === 'restart' && busy.id === recipeId);
       const forgetting = Boolean(busy && busy.kind === 'forget' && busy.id === recipeId);
       const anyBusy = busy !== null;
+      const restartState = restartButtonState(canRestart, anyBusy, recipeId);
+
+      const restartButton = h(
+        'button',
+        {
+          type: 'button',
+          className: 'pm-button pm-button-primary',
+          onClick: () => {
+            if (restartState.activatable) onRestart(entry);
+          },
+          disabled: restartState.disabled,
+          'aria-disabled': restartState.ariaDisabled ? 'true' : undefined,
+          'aria-describedby': !canRestart ? reasonId : undefined,
+          'aria-busy': restarting ? 'true' : undefined,
+          'aria-label': t('recent.restartLabel', { project }),
+        },
+        restarting ? t('recent.restarting') : t('recent.restart'),
+      );
+      // Keep the unavailable button focusable with aria-disabled, and wrap it
+      // only to position the tooltip revealed by hover or keyboard focus.
+      const restartControl = canRestart
+        ? restartButton
+        : h(
+            'span',
+            {
+              className: 'pm-restart-wrap',
+            },
+            restartButton,
+            h(
+              'span',
+              { id: reasonId, role: 'tooltip', className: 'pm-tooltip' },
+              reasonText,
+            ),
+          );
 
       return h(
         'article',
@@ -1771,37 +1884,24 @@ window.__ModuleLoader__.load({
               t('recent.lastUsed', { time: timeAgo(lastUsedAt, now, t) }),
             )
           : null,
-        !canRestart
-          ? h('p', { id: reasonId, className: 'pm-reason' }, t(reasonCopyKey(entry.reason)))
-          : null,
         h(
           'div',
           { className: 'pm-card-actions' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'pm-button pm-button-primary',
-              onClick: () => onRestart(entry),
-              disabled: !canRestart || anyBusy || recipeId === null,
-              'aria-describedby': !canRestart ? reasonId : undefined,
-              'aria-busy': restarting ? 'true' : undefined,
-              'aria-label': t('recent.restartLabel', { project }),
-            },
-            restarting ? t('recent.restarting') : t('recent.restart'),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'pm-button pm-button-secondary',
-              onClick: () => onForget(entry),
-              disabled: anyBusy || recipeId === null,
-              'aria-busy': forgetting ? 'true' : undefined,
-              'aria-label': t('recent.forgetLabel', { project }),
-            },
-            forgetting ? t('recent.forgetting') : t('recent.forget'),
-          ),
+          restartControl,
+          hasRecipe
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pm-button pm-button-secondary',
+                  onClick: () => onForget(entry),
+                  disabled: anyBusy || recipeId === null,
+                  'aria-busy': forgetting ? 'true' : undefined,
+                  'aria-label': t('recent.forgetLabel', { project }),
+                },
+                forgetting ? t('recent.forgetting') : t('recent.forget'),
+              )
+            : null,
         ),
       );
     }
@@ -1816,6 +1916,30 @@ window.__ModuleLoader__.load({
             : status.tone === 'error'
               ? 'error'
               : 'info';
+      const linkUrl = statusLinkUrl(status);
+      // Render the observed URL in a successful restart message as a real
+      // link, while keeping every other part of the sentence as plain text.
+      const withStatusLink = (text) => {
+        if (linkUrl === null) return text;
+        const at = text.indexOf(linkUrl);
+        if (at === -1) return text;
+        return h(
+          React.Fragment,
+          null,
+          text.slice(0, at),
+          h(
+            'a',
+            {
+              className: 'pm-status-link',
+              href: linkUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            },
+            linkUrl,
+          ),
+          text.slice(at + linkUrl.length),
+        );
+      };
       return h(
         'div',
         {
@@ -1824,12 +1948,16 @@ window.__ModuleLoader__.load({
           className: `pm-status pm-status-${tone}`,
           role: tone === 'error' ? 'alert' : 'status',
         },
-        h('p', { className: 'pm-status-text' }, t(status.key, status.params)),
+        h(
+          'p',
+          { className: 'pm-status-text' },
+          withStatusLink(t(status.key, status.params)),
+        ),
         (Array.isArray(status.details) ? status.details : []).map((detail, index) =>
           h(
             'p',
             { key: `detail-${index}`, className: 'pm-status-detail' },
-            t(detail.key, detail.params),
+            withStatusLink(t(detail.key, detail.params)),
           ),
         ),
         status.detailKey
@@ -2064,9 +2192,14 @@ window.__ModuleLoader__.load({
             previous && previous.kind === 'stop' ? null : previous,
           );
           const restartSaved = result.restartSaved === true;
+          const closedSaved = restartSaved === false && result.closedSaved === true;
           setStatus({
             tone: 'success',
-            key: restartSaved ? 'status.stoppedSaved' : 'status.stoppedNotSaved',
+            key: restartSaved
+              ? 'status.stoppedSaved'
+              : closedSaved
+                ? 'status.stoppedClosed'
+                : 'status.stoppedNotSaved',
             params: { project },
             ...(restartSaved
               ? {}

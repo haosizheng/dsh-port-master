@@ -16,7 +16,7 @@ function loadClientInternals() {
   assert.ok(SOURCE.includes(MARKER), 'client.js should keep its module-loader return marker');
   const instrumented = SOURCE.replace(
     MARKER,
-    "    globalThis.__pmTest = { stopAddressesOf, restartSuccessStatus, formatDuration, timeAgo, pluralKey, DICT_ZH, DICT_EN };\n" + MARKER,
+    "    globalThis.__pmTest = { stopAddressesOf, restartSuccessStatus, statusLinkUrl, restartButtonState, formatDuration, timeAgo, pluralKey, DICT_ZH, DICT_EN };\n" + MARKER,
   );
   let definition = null;
   const context = {
@@ -221,7 +221,7 @@ test('restartSuccessStatus explains a changed port and always names only the obs
 
   // The live port-change flow: the controller selected and reached the new
   // port, so requestedPort === actualPort. The saved start method's port
-  // (from the Recently stopped entry the user clicked) is what changed.
+  // (from the Recently closed entry the user clicked) is what changed.
   const fromSavedPort = plain(restartSuccessStatus({
     ok: true,
     requestedPort: 55643,
@@ -354,4 +354,62 @@ test('counted English durations, relative times, and ignored counts have singula
   assert.equal(timeAgo(now - HOUR, now, zh), '1 小时前');
   assert.equal(zh(pluralKey('header.ignored', 1), { count: 1 }), '另有 1 个本地程序未显示。');
   assert.equal(zh(pluralKey('card.extraPorts', 1), { ports: '5174' }), '还占用端口：5174');
+});
+
+
+test('statusLinkUrl makes only the actually observed HTTP address clickable after a restart', () => {
+  const { statusLinkUrl } = loadClientInternals();
+  assert.equal(
+    statusLinkUrl({ tone: 'success', key: 'status.restarted', params: { url: 'http://localhost:5174' } }),
+    'http://localhost:5174',
+  );
+  assert.equal(
+    statusLinkUrl({
+      tone: 'success',
+      key: 'status.restarted',
+      params: { url: 'http://localhost:5174' },
+      details: [{ key: 'status.restartedPortChanged', params: { port: 5173, url: 'http://localhost:5174' } }],
+    }),
+    'http://localhost:5174',
+  );
+  assert.equal(
+    statusLinkUrl({ tone: 'success', key: 'status.restartedNoUrl' }),
+    null,
+  );
+  assert.equal(
+    statusLinkUrl({ tone: 'error', key: 'error.network', params: { url: 'http://localhost:5174' } }),
+    null,
+    'error text must not invent a link just because params has a url',
+  );
+  assert.equal(
+    statusLinkUrl({ tone: 'success', key: 'status.restarted', params: { url: 'javascript:alert(1)' } }),
+    null,
+  );
+  assert.equal(statusLinkUrl(null), null);
+});
+
+test('an unavailable Restart stays focusable and inert while a busy available Restart is natively disabled', () => {
+  const { restartButtonState } = loadClientInternals();
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+
+  assert.deepEqual(plain(restartButtonState(false, false, 'closed-000000000000000000000001')), {
+    disabled: false,
+    ariaDisabled: true,
+    activatable: false,
+  });
+  assert.deepEqual(plain(restartButtonState(true, false, 'recipe-1')), {
+    disabled: false,
+    ariaDisabled: false,
+    activatable: true,
+  });
+  assert.deepEqual(plain(restartButtonState(true, true, 'recipe-1')), {
+    disabled: true,
+    ariaDisabled: false,
+    activatable: false,
+  });
+  assert.deepEqual(plain(restartButtonState(true, false, null)), {
+    disabled: true,
+    ariaDisabled: false,
+    activatable: false,
+  });
 });

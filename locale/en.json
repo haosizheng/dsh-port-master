@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Port Master",
-    "description": "See local websites and services running on this Mac in one place, with each address and approximate memory use. Port Master asks you to confirm before ending a service, never stops other services automatically, and never starts anything unless you ask. You can reopen a service whose start method was saved and see the address it actually finds; only services Port Master started itself are ended when the plugin is disabled or DSH exits normally. macOS only — model tools can check ports, but they cannot stop or start services."
+    "description": "See local websites and services on this Mac, with addresses and memory use; recently closed ones stay listed, with Restart or a hover reason when disabled. Port Master asks you to confirm before ending a service, never stops other services automatically, and never starts anything unless you ask. If a start method was saved, Restart runs it with one click and shows the address it actually finds; otherwise Restart stays disabled, and only services Port Master started itself are ended when the plugin is disabled or DSH exits normally. macOS only — model tools can check ports, but cannot stop or start services."
   }
 }

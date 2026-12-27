@@ -8,7 +8,7 @@ import { runE2eFlow } from '../scripts/e2e-smoke.mjs';
 // always cleaned up inside runE2eFlow's finally block. The flow is shared with
 // `node scripts/e2e-smoke.mjs` so both exercise the same product path.
 test(
-  'macOS e2e: real scan sees fixture, stop saves recipe, restart is managed, occupied port falls back honestly',
+  'macOS e2e: real scan sees fixture, stop saves recipe, restart is managed, occupied port falls back honestly, and un-restartable stops keep closed history',
   { timeout: 90_000 },
   async () => {
     const result = await runE2eFlow();
@@ -72,14 +72,33 @@ test(
       result.portChange.restart.actualPort,
     );
 
+    assert.equal(result.closedHistory.closedSaved, true);
+    assert.equal(result.closedHistory.restartSaved, false);
+    assert.equal(result.closedHistory.recent.canRestart, false);
+    assert.equal(result.closedHistory.recent.hasRecipe, false);
+    assert.equal(result.closedHistory.recent.reason, 'ambiguous-command');
+    assert.equal(result.closedHistory.recent.port, result.closedHistory.port);
+    assert.deepEqual(result.closedHistory.stored, {
+      id: result.closedHistory.recent.recipeId,
+      projectName: 'port-master-e2e-fixture',
+      url: `http://localhost:${result.closedHistory.port}`,
+      port: result.closedHistory.port,
+      reason: 'ambiguous-command',
+      lastUsedAt: result.closedHistory.stored.lastUsedAt,
+    });
+
     assert.equal(result.cleanup.controllerDisposed, true);
     assert.equal(result.cleanup.allFixturesGone, true);
     assert.equal(result.cleanup.portsFree, true);
     assert.deepEqual(
       result.cleanup.portsChecked.slice().sort((a, b) => a - b),
-      [...new Set([result.originalPort, result.portChange.restart.actualPort])].sort(
-        (a, b) => a - b,
-      ),
+      [
+        ...new Set([
+          result.originalPort,
+          result.portChange.restart.actualPort,
+          result.closedHistory.port,
+        ]),
+      ].sort((a, b) => a - b),
     );
   },
 );
