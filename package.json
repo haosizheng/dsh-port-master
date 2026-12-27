@@ -7,6 +7,9 @@
     "type": "git",
     "url": "git+https://github.com/haosizheng/dsh-port-master.git"
   },
+  "bugs": {
+    "url": "https://github.com/haosizheng/dsh-port-master/issues"
+  },
   "license": "MIT",
   "type": "module",
   "main": "./index.js",
